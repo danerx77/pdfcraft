@@ -1,31 +1,47 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::shaped_text::{
+    Piece, ShapedFonts, clusters, fallback_pieces, first_undrawable_in_line_with_latin, is_thai, latin_message, thai_message,
+};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
-/// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
-/// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
-/// font that draws the rest.
+/// The Thai, and the Latin, Greek and Cyrillic letters the standard font lacks, of a header,
+/// footer or text watermark: drawn from the craft-fonts Thai face and the bundled Inter face as
+/// Add text draws them, in Type 3 fonts added to the document once and to each page the mark goes
+/// on, beside the page font that draws the rest (#8554: Polish `ą` in a footer).
 #[derive(Default)]
 pub(crate) struct MarkText {
     shaped: ShapedFonts,
     /// The fonts, by the resource names the marked pages give them.
     fonts: Dict,
+    /// Whether the rest of the line (what the faces don't draw) also takes the bundled Inter face
+    /// for Latin, Greek and Cyrillic letters the standard face lacks, as the text box does.
+    latin: bool,
 }
 
 impl MarkText {
-    /// The fonts for the Thai in `lines` (every line the mark draws, on any page), named so that
-    /// none of `pages` (of `all`) has the name already. Thai this build can't draw (it has no Thai
-    /// face, or the face lacks a character) is refused, saying what to do.
+    /// The fonts for the text in `lines` (every line the mark draws, on any page) that the page's
+    /// standard face can't draw: Thai, and with `latin`, the Latin, Greek and Cyrillic letters
+    /// WinAnsiEncoding lacks. Named so that none of `pages` (of `all`) has the name already. Text
+    /// this build can't draw (Thai without a Thai face, a character no face has) is refused, saying
+    /// what to do.
     pub(crate) fn new<'a>(
         doc: &mut Document,
         all: &[pdfcraft_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
+        latin: bool,
     ) -> Result<Self, EditError> {
-        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
-        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        // Only the lines that need a face of their own: Thai, or a character the standard face
+        // can't encode. Every other line stays the standard font's alone.
+        let needs_a_face = |line: &str| !line.chars().all(|c| matches!(c, '\n' | '\r') || pdfcraft_fonts::win_ansi_encodable(c));
+        let mut pieces = Vec::new();
+        for line in lines {
+            if needs_a_face(line) {
+                pieces.push(fallback_pieces(line, true, latin).map_err(|e| EditError::Invalid(mark_message(e, line)))?);
+            }
+        }
         if pieces.is_empty() {
-            return Ok(Self::default());
+            return Ok(Self { latin, ..Self::default() });
         }
         let mut taken = Dict::new();
         for page in pages.iter().filter_map(|&i| all.get(i)) {
@@ -33,17 +49,21 @@ impl MarkText {
                 taken.set(name.clone(), font.clone());
             }
         }
+        // The prefix names the fonts the way the rest of PdfCraft does, after whichever face they
+        // were first made for: Thai's own, else the bundled Latin face's in a header or watermark
+        // (`PCLa`), as `PCF<face>` names Add text's.
+        let thai = pieces.iter().flatten().any(|p| first_script(p) == Some(pdfcraft_fonts::ShapedScript::Thai));
+        let prefix = if thai { "PCTh" } else { "PCLa" };
         let mut fonts = Dict::new();
-        let shaped =
-            ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
-                Object::Ref(doc.add(o))
-            })
-            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
-        Ok(Self { shaped, fonts })
+        let shaped = ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, prefix, &mut |o| {
+            Object::Ref(doc.add(o))
+        })
+        .map_err(|(e, c)| EditError::Invalid(mark_message(e, &c.text)))?;
+        Ok(Self { shaped, fonts, latin })
     }
 
-    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
-    /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: what the faces draw, the
+    /// rest in the page face `standard` (selected when `current` is `None`), `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &self,
@@ -52,14 +72,30 @@ impl MarkText {
         x: f64,
         y: f64,
         size: f64,
-        latin: &str,
+        standard: &str,
         width: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
         let plain = || vec![Piece::Latin(line.into())];
         // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
-        self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+        let pieces = if self.fonts.is_empty() {
+            plain()
+        } else {
+            fallback_pieces(line, true, self.latin).unwrap_or_else(|_| plain())
+        };
+        self.shaped.show_line(out, &pieces, x, y, size, standard, pdfcraft_fonts::win_ansi, width, current);
+    }
+
+    /// The width of `line` at `size` as [`Self::show`] draws it, the standard font's pieces
+    /// measured by `width`.
+    pub(crate) fn width(&self, line: &str, size: f64, width: impl Fn(&str) -> f64) -> f64 {
+        if self.fonts.is_empty() {
+            return width(line);
+        }
+        match fallback_pieces(line, true, self.latin) {
+            Ok(pieces) => pdfcraft_fonts::shaped_text::pieces_width(&pieces, size, 0.0, |s, _| width(s)),
+            Err(_) => width(line),
+        }
     }
 
     /// Add the fonts to `page`'s own resources.
@@ -69,6 +105,20 @@ impl MarkText {
         }
         crate::place::add_page_fonts(doc, page, &self.fonts)
     }
+}
+
+/// The face the first cluster of a piece was shaped for, which names the fonts the piece is drawn
+/// from: Thai's own, or the bundled Latin face's.
+fn first_script(piece: &Piece) -> Option<pdfcraft_fonts::ShapedScript> {
+    match piece {
+        Piece::Shaped(c) => c.first().map(|c| c.script),
+        Piece::Latin(_) => None,
+    }
+}
+
+/// Why the text of a mark can't be drawn: the Thai and Latin faces' own wording.
+fn mark_message(e: pdfcraft_fonts::GlyphError, text: &str) -> String {
+    if text.chars().any(is_thai) { thai_message(e, text) } else { latin_message(e, text) }
 }
 
 /// The kinds of page marks.
@@ -136,12 +186,13 @@ impl Default for HeaderFooter {
 
 impl HeaderFooter {
     /// The first character [`add_header_footer`] would refuse, because neither the standard
-    /// fonts nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
-    /// prefixes and suffixes are part of the template), so checking the templates, split as
-    /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
-    /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
+    /// fonts, the bundled Inter face (Latin, Greek and Cyrillic) nor (for Thai) the Thai face can
+    /// draw it (#125, #8554). Tokens only add ASCII (Bates prefixes and suffixes are part of the
+    /// template), so checking the templates, split as `expand`'s output is, covers every page (and
+    /// a `\r` that would be drawn is refused too). The dialog asks this too, so its preview never
+    /// offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line_with_latin)
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
@@ -369,13 +420,13 @@ pub struct Watermark {
 }
 
 impl Watermark {
-    /// The first character of a text watermark [`add_watermark`] would refuse, because neither
-    /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
-    /// draws no text.
+    /// The first character of a text watermark [`add_watermark`] would refuse, because neither the
+    /// standard fonts, the bundled Inter face nor (for Thai) the Thai face can draw it (#125,
+    /// #8554). A picture watermark draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(first_undrawable_in_line),
+            None => self.text.trim().lines().find_map(first_undrawable_in_line_with_latin),
         }
     }
 }

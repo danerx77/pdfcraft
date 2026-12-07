@@ -19,14 +19,17 @@ use pdfcraft_fonts::shaped_text;
 use pdfcraft_fonts::{first_undrawable, literal, win_ansi, wrap_with};
 
 /// The width of `text` at `size` as appearances draw it: Helvetica, with Thai shaped in the Thai
-/// face that text boxes draw it with.
+/// face and the Latin, Greek and Cyrillic letters WinAnsiEncoding lacks in the bundled Inter face,
+/// as text boxes draw them (#8554).
 pub fn text_width(text: &str, size: f64) -> f64 {
     text_width_in(pdfcraft_fonts::Std14::Helvetica, text, size)
 }
 
-/// [`text_width`] in the standard `face` a text box draws its other text in.
+/// [`text_width`] in the standard `face` a text box draws its other text in: its Thai shaped in
+/// the Thai face, and its Latin, Greek and Cyrillic letters WinAnsiEncoding lacks in the bundled
+/// Inter face, as the appearance draws them (#8554).
 pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 {
-    shaped_text::thai_width(text, size, |s, size| face.text_width(s, size))
+    shaped_text::fallback_width(text, size, true, true, |s, size| face.text_width(s, size))
 }
 
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
@@ -550,8 +553,9 @@ pub(crate) fn inset(d: &Dict) -> Option<[f64; 4]> {
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
-        // A text box draws Thai too.
-        b"FreeText" => return Some(("the comment's text", shaped_text::first_undrawable(&text(b"Contents")?)?)),
+        // A text box draws Thai, and the Latin, Greek and Cyrillic letters WinAnsiEncoding lacks,
+        // from PdfCraft's faces (#8554), so only what none of them has comes out as `?`.
+        b"FreeText" => return Some(("the comment's text", shaped_text::first_undrawable_with_latin(&text(b"Contents")?)?)),
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) || d.contains(b"PCPicture") => {
@@ -1584,11 +1588,13 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     if round {
         y -= ((rect[3] - rect[1] - 2.0 * pad - text_lines_height(&lines, size)) / 2.0).max(0.0);
     }
-    // Thai is shaped and drawn from the Thai face (Type 3 fonts in the form's resources, whose
-    // streams `apply_appearance` stores in the document); the rest, and Thai it can't draw (as
-    // `?`, which `undrawable_text` reports), in the box's standard face.
+    // Thai is shaped and drawn from the Thai face, and the Latin, Greek and Cyrillic letters
+    // WinAnsiEncoding lacks from the bundled Inter face (both Type 3 fonts in the form's
+    // resources, whose streams `apply_appearance` stores in the document, #8554); the rest, and
+    // what the faces can't draw (as `?`, which `undrawable_text` reports), in the box's standard
+    // face.
     let mut fonts = font_resources(face);
-    let (pieces, shaped) = shaped_text::appearance_lines(&lines, &mut fonts);
+    let (pieces, shaped) = shaped_text::fallback_appearance_lines(&lines, true, true, &mut fonts);
     let mut current = None;
     for pieces in &pieces {
         if y < rect[1] - size {

@@ -2,8 +2,9 @@
 //! text it stands for) becomes one glyph of a Type 3 font drawn from the craft-fonts face's
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
-//! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]).
+//! fields, headers, footers and watermarks write Thai, and every Latin, Greek and Cyrillic letter
+//! the standard fonts lack (Polish `ą`, Greek `Α`: #8554), with it, beside the standard font that
+//! draws the rest ([`thai_pieces`], [`fallback_pieces`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -383,11 +384,41 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
 
+/// [`first_undrawable_in_line`] as [`fallback_appearance_lines`] with `latin` draws a line: a
+/// [`latin_fallback`] character is drawable even though WinAnsiEncoding lacks it, so Polish `ą`,
+/// Greek `Α` and Cyrillic `Ж` are not undrawable (#8554). Thai is judged as before.
+pub fn first_undrawable_in_line_with_latin(line: &str) -> Option<char> {
+    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+    // Judged exactly as `fallback_pieces` splits the line, so the dialog, the tools and the
+    // drawing agree on what is written as `?`.
+    line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) && !latin_fallback(*c) })
+}
+
+/// [`first_undrawable`] as [`fallback_appearance_lines`] with `latin` draws it: the first
+/// character of a text box's lines that would still come out as `?`, which is one neither the
+/// standard fonts nor the bundled Inter face nor (for Thai) the Thai face can draw.
+pub fn first_undrawable_with_latin(s: &str) -> Option<char> {
+    s.split(['\n', '\r']).find_map(first_undrawable_in_line_with_latin)
+}
+
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
 /// face lacks a character. For tools that refuse such text rather than write `?`; `None` when all
 /// of its Thai draws, or it has none.
 pub fn thai_refusal(text: &str) -> Option<String> {
     text.split(['\n', '\r']).filter(|l| l.chars().any(is_thai)).find_map(|l| thai_pieces(l).err().map(|e| thai_message(e, l)))
+}
+
+/// Why the Latin, Greek and Cyrillic text of `text` can't be drawn: this build has no bundled
+/// Inter face, or the face lacks a character. The counterpart of [`thai_refusal`], so a tool
+/// refuses such text rather than writes `?` (#8554). `None` when every such character draws, or
+/// there is none: every build bundles the face, so this is the guard for a build that doesn't.
+pub fn latin_refusal(text: &str) -> Option<String> {
+    text.split(['\n', '\r']).find_map(|l| {
+        if !l.chars().any(latin_fallback) {
+            return None;
+        }
+        fallback_pieces(l, false, true).err().map(|e| latin_message(e, l))
+    })
 }
 
 /// [`type3_font`] written into `doc`, with its glyphs, descriptor and ToUnicode as objects of their
@@ -622,6 +653,31 @@ mod tests {
         assert!(fonts.iter().any(|(k, _)| k.starts_with(b"PCLa")));
         assert!(matches!(&lines[0][..], [Piece::Shaped(c), Piece::Latin(rest)] if shaped.code(&c[0]).is_some() && rest == " 北"), "{lines:?}");
         assert_eq!(first_undrawable_in_line(" 北"), Some('北'));
+    }
+
+    /// #8554: the Latin-1 letters WinAnsiEncoding lacks take the bundled Inter face, beside the
+    /// standard font for the rest, and are drawable where `first_undrawable` says `?`.
+    #[test]
+    fn polish_greek_and_cyrillic_take_the_bundled_face_in_a_line() {
+        let pl = "Zażółć gęślą jaźń";
+        // The standard fonts alone write these as `?`; the bundled face draws them.
+        assert_eq!(first_undrawable(pl), Some('ł'));
+        assert_eq!(first_undrawable_with_latin(pl), None);
+        assert_eq!(first_undrawable_with_latin("Ελληνικά Ж \"ą\""), None);
+        // What neither draws still is, and a control character too.
+        assert_eq!(first_undrawable_with_latin("ą 北"), Some('北'));
+        assert_eq!(first_undrawable_with_latin("a\u{7}"), Some('\u{7}'));
+        let mixed = fallback_pieces("Strona ą 1", false, true).unwrap();
+        assert!(
+            matches!(&mixed[..], [Piece::Latin(a), Piece::Shaped(b), Piece::Latin(c)] if a == "Strona " && c == " 1" && b.iter().map(|c| c.text.as_str()).collect::<String>() == "ą"),
+            "{mixed:?}"
+        );
+        // Without `latin` the line stays the standard font's, as before.
+        assert_eq!(fallback_pieces("Strona ą", false, false).unwrap(), [Piece::Latin("Strona ą".into())]);
+        // What the face draws is no refusal (`ą 北` is `北`'s refusal, which
+        // `first_undrawable_with_latin` reports, not this one).
+        assert_eq!((latin_refusal(pl), latin_refusal("Strona ą\nΕλληνικά"), latin_refusal("ą 北")), (None, None, None));
+        assert_eq!(latin_refusal("plain ASCII"), None);
     }
 
     #[test]

@@ -612,7 +612,11 @@ pub(crate) fn undrawable(c: char) -> EditError {
     EditError::Invalid(undrawable_message(c))
 }
 
-/// The wording of the refusal for text with `c`, which the standard fonts can't draw.
+/// The wording of the refusal for text with `c`, which neither the standard fonts nor PdfCraft's
+/// bundled Latin, Greek and Cyrillic face can draw.
 pub fn undrawable_message(c: char) -> String {
-    format!("the standard fonts can't draw \"{c}\" (U+{:04X}); only Western European characters can be added as text for now", u32::from(c))
+    format!(
+        "the standard fonts and PdfCraft's bundled face can't draw \"{c}\" (U+{:04X}); Western European, Greek, Cyrillic and Thai text can be added",
+        u32::from(c)
+    )
 }

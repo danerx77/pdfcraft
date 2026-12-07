@@ -261,6 +261,9 @@ mod tests {
         assert_eq!(first_undrawable("𠀋"), Some('𠀋'));
         let m = undrawable_message("the comment", '签');
         assert_eq!(m, "the standard fonts can't draw \"签\" (U+7B7E) in the comment; only Western European characters can be written there for now");
+        // #8554: a character the bundled face draws is not undrawable where a face is used.
+        assert_eq!(crate::shaped_text::first_undrawable_with_latin("Zażółć ąę"), None);
+        assert_eq!(crate::shaped_text::first_undrawable_with_latin("Zażółć 北"), Some('北'));
         assert!(undrawable_message("the reason", '\u{7}').contains("\"\\u{7}\" (U+0007)"));
         assert!(undrawable_message("x", '𠀋').contains("(U+2000B)"));
     }
