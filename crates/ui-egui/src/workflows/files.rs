@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use craft::behavior::Selection;
 use craft::docpath::names::{is_plain_file_name, safe_file_stem};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::ui::contract::OsFile;
@@ -429,6 +430,89 @@ impl PdfCraftApp {
         }
     }
 
+    /// Organize ▸ Add file: ask for files to open as tabs in Organizer, so their pages can be
+    /// read beside this document's and moved into it. They open as ordinary documents too, and
+    /// the strip follows the session, so a file opened any other way joins it as well.
+    pub fn organize_add_files(&mut self) {
+        if self.active_ids().is_none() {
+            self.notify_tr("Open a document first");
+            return;
+        }
+        let request = Self::open_request().title(tl!("Add a file to Organize pages"));
+        self.pick_file(request, None, move |app, ctx, picked| match picked {
+            #[cfg(not(target_arch = "wasm32"))]
+            Picked::Paths(paths) => {
+                for path in paths {
+                    app.open_path(&path.to_string_lossy());
+                }
+            }
+            Picked::Contents(files) => {
+                for (name, bytes) in files {
+                    if let Err(error) = app.open_bytes(ctx, &name, None, bytes) {
+                        app.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &error)]);
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+
+    /// Move (or, with `copy`, duplicate) `pages` of `from` into `to` before its page `at`: one
+    /// undoable step in each document, the pages read from the source's bytes as they are now.
+    ///
+    /// A move takes the pages out of `from`, which is a change to that file: its tab keeps them
+    /// off, so the two grids never show the same page twice.
+    pub fn organize_move(&mut self, ctx: &egui::Context, from: DocId, to: DocId, pages: Vec<usize>, at: usize, copy: bool) {
+        if from == to {
+            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+                crate::canvas::organize_move_within(view, &pages, at, copy);
+            }
+            return;
+        }
+        let Some(source) = self.session.get(from) else { return };
+        let count = source.info.pages.len();
+        let mut pages: Vec<usize> = pages.into_iter().filter(|p| *p < count).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        if pages.is_empty() {
+            return;
+        }
+        let (name, bytes) = (source.name.clone(), source.bytes.clone());
+        // The pages are inserted as the source's pages through the engine's own import, so every
+        // link, form field and annotation the import knows about comes along. The edit runs on
+        // the receiving document's tab, whichever tab the grid was showing.
+        let to_count = self.session.get(to).map_or(0, |d| d.info.pages.len());
+        let at = at.min(to_count);
+        if !self.org_edit(
+            ctx,
+            to,
+            Edit::InsertPagesFrom { name, bytes, pages: Some(pages.clone()), at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
+        ) {
+            return;
+        }
+        if !copy {
+            // The pages leave the file they came from: one undoable step in it, taken while that
+            // file's tab is the one the app edits, so its own undo lists the step.
+            let stripped = self.org_edit(ctx, from, Edit::DeletePages { pages: pages.clone() });
+            for view in &mut self.views {
+                view.organize_files.took(from, &pages);
+                // The move shifted the pages after them down; the destination gained pages only
+                // when the move went through.
+                if stripped {
+                    view.organize_files.came(to, at, pages.len());
+                }
+            }
+        } else {
+            for view in &mut self.views {
+                view.organize_files.came(to, at, pages.len());
+            }
+        }
+        let landed = (at..at + pages.len()).collect::<Vec<_>>();
+        if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+            view.select_pages(&landed);
+        }
+    }
+
     pub fn replace_pages_dialog(&mut self) {
         if self.active.is_none() {
             self.notify_tr("Open a document first");
@@ -469,6 +553,13 @@ impl PdfCraftApp {
                         ctx,
                         Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
                     ) {
+                        // A page inserted ahead of one another file took moves it along: the
+                        // tab's record of what it hides follows the new page indices.
+                        for _ in 0..pages {
+                            for view in &mut self.views {
+                                view.organize_files.inserted(id, at);
+                            }
+                        }
                         at = at.saturating_add(pages);
                     }
                 }

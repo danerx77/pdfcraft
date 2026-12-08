@@ -1149,8 +1149,8 @@ impl PdfCraftApp {
         if let Some(gid) = group {
             self.cleanup_empty_group(gid);
         }
-        // Another tab showing the same document (split view) keeps it open.
-        if !self.views.iter().any(|v| v.id == id) {
+        // Another tab showing the same document (split view), or an Organizer tab, keeps it open.
+        if !self.views.iter().any(|v| v.id == id) && !self.org_retain(id) {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
                 if self.closed_tabs.len() == 10 {

@@ -12084,3 +12084,73 @@ fn a_modified_click_away_from_a_cropped_picture_applies_its_crop() {
         assert!(keep.iter().zip(visible).all(|(a, b)| (a - b).abs() < 0.5), "{mods:?}: the crop is applied: {visible:?}");
     }
 }
+
+/// #8554: Organize shows the other open documents as tabs of its own, so a file's pages can be
+/// read beside this one's and moved into it — one undoable step in each, and the tab of the file
+/// they left no longer shows them.
+#[test]
+fn organize_steps_between_two_files_as_tabs() {
+    let mut h = harness(3, |app| {
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app.open_bytes(&egui::Context::default(), "second.pdf", None, fixture(4)).expect("the second file opens");
+        // Back to the organized document: it is the first tab either way.
+        app.views[0].organize_files.activate(0);
+    });
+    h.run_steps(4);
+    let files = h.state().views[0].organize_files.files().to_vec();
+    assert_eq!(files.len(), 2, "both open documents are tabs");
+    assert_eq!(files[0].name, "doc.pdf");
+    assert_eq!(files[1].name, "second.pdf");
+    assert!(!h.state().views[0].organize_files.showing_other());
+
+    let (first, second) = (files[0].doc, files[1].doc);
+    // The other file's tab comes forward, and the grid is its pages: it shows four.
+    h.state_mut().views[0].organize_files.activate(1);
+    h.run_steps(2);
+    let h_state = h.state();
+    assert!(h_state.views[0].organize_files.showing_other());
+    assert_eq!(h_state.session.get(second).map(|d| d.info.pages.len()), Some(4));
+
+    // Page 2 of the second file comes into this one, before its first page.
+    h.state_mut().organize_move(&egui::Context::default(), second, first, vec![1], 0, false);
+    h.run_steps(4);
+    let h_state = h.state();
+    assert_eq!(h_state.session.get(first).map(|d| d.info.pages.len()), Some(4), "the page arrived");
+    assert_eq!(h_state.session.get(second).map(|d| d.info.pages.len()), Some(3), "and left its file");
+    // Its tab keeps it off, so the two grids never show one page twice.
+    let tab = h_state.views[0].organize_files.tab(second).expect("the tab is still there");
+    assert_eq!(tab.hidden, vec![1]);
+    assert_eq!(h_state.views[0].organize_files.shown_pages(second, 3), vec![0, 1]);
+
+    // The move is one step in each file, and Undo on this document's tab takes the page back out.
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(first).map(|d| d.info.pages.len()), Some(3));
+    // The tab of the file the page was put back into shows all of it again.
+    assert_eq!(h.state().views[0].organize_files.shown_pages(second, 4), vec![0, 1, 2, 3]);
+}
+
+/// A tab's × closes the tab, and the first tab's × closes Organize itself.
+#[test]
+fn organize_tabs_close_one_file_or_the_whole_grid() {
+    let mut h = harness(2, |app| {
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app.open_bytes(&egui::Context::default(), "second.pdf", None, fixture(2)).expect("the second file opens");
+    });
+    h.run_steps(4);
+    let second = h.state().views[0].organize_files.files()[1].doc;
+    // The second tab's ×: the tab goes, and the grid is still this document's.
+    h.state_mut().views[0].organize_files.remove(second);
+    h.run_steps(2);
+    let files = h.state().views[0].organize_files.files().to_vec();
+    assert_eq!(files.len(), 1, "the tab is gone");
+    // The strip is synced from the open documents every frame, so a closed tab does not return.
+    assert_eq!(h.state().views[0].organize_files.files().len(), 1, "the tab stays closed");
+    assert!(!h.state().views[0].organize_files.showing_other(), "and this document's grid is shown");
+    assert!(h.state().session.get(second).is_some(), "the file itself is still open");
+    assert!(h.state().views[0].organize, "the grid is still open");
+    assert_eq!(h.state().views[0].organize_files.files()[0].name, "doc.pdf");
+    close_grid(&mut h);
+    h.run_steps(2);
+    assert!(!h.state().views[0].organize);
+}

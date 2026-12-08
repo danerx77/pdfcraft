@@ -100,6 +100,28 @@ fn gap_of(pages: &[usize], to: usize) -> usize {
     gap
 }
 
+/// A move (or, with `copy`, a duplication) of pages inside the view's own document, from an
+/// Organizer action: one edit, and the tab's record of the pages other files took follows.
+pub(crate) fn organize_move_within(view: &mut DocView, pages: &[usize], at: usize, copy: bool) {
+    let mut pages = pages.to_vec();
+    pages.sort_unstable();
+    pages.dedup();
+    let Some(first) = pages.first().copied() else { return };
+    // A move asked for "at the end" (the grid's own gaps are always real indices) still lands on
+    // a page of this document.
+    let at = at.min(view.page_count);
+    if copy {
+        let gap = gap_of(&pages, at);
+        view.session.pending_edit = Some(Edit::DuplicatePages { pages, at: Some(gap) });
+        return;
+    }
+    if at == first {
+        return;
+    }
+    view.organize_files.reordered(view.id, &pages, at);
+    view.session.pending_edit = Some(Edit::MovePages { pages, to: at });
+}
+
 /// A committed drag: a move, or with the copy modifier a duplicate at the gap.
 fn commit_reorder(view: &mut DocView, mut pages: Vec<usize>, to: usize, copy: bool) {
     pages.sort_unstable();
@@ -118,6 +140,7 @@ fn commit_reorder(view: &mut DocView, mut pages: Vec<usize>, to: usize, copy: bo
     if contiguous && to == first {
         return;
     }
+    view.organize_files.reordered(view.id, &pages, to);
     view.session.pending_edit = Some(Edit::MovePages { pages, to });
     view.selected = Selection::new((to..to + count).collect(), Some(to), Some(to));
 }
@@ -145,8 +168,113 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
     }
 }
 
-/// Organize pages: the page operations bar over a thumbnail grid (Acrobat's Organize Pages view). Click picks,
-/// ⌘-click toggles, ⇧-click extends; double-click opens the page.
+/// The grid for another tab's file: its pages, read here, where a double-click on a page brings it
+/// into this view's document. Nothing else changes that file from here — its own order and edits
+/// belong to its own tab, which is where that file's Organize is.
+fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
+    let count = doc.info.pages.len();
+    let hidden = view.organize_files.tab(doc.id).map(|f| f.hidden.clone()).unwrap_or_default();
+    let pages = super::pictures::TabPages::new(cx.session, doc.id, &hidden, count);
+    let shown = view.organize_files.shown_pages(doc.id, count);
+    Text::new(tl!("Double-click a page to copy it into this file.")).show(cx.ui);
+    let mut picked = Selection::new(Vec::new(), None, None);
+    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked, 0, DataColor::new(egui::Color32::WHITE))
+        .id(organize_grid_id(view).with(doc.id))
+        .arrangement(ThumbnailArrangement::Organize)
+        // Read-only: nothing here edits that file, and only the page asked for is taken over.
+        .editable(false)
+        .size(&mut *cx.zoom)
+        .middle_button(MiddleButton::Pan)
+        .show(cx.ui);
+    view.middle_scrolling = out.auto_scrolling;
+    for event in out.events {
+        // One page, or the run selected, goes to the end of this document; a double-click is the
+        // whole gesture, so an accidental drag never moves pages between files.
+        if let ThumbnailEvent::Activate(page) = event
+            && let Some(page) = shown.get(page).copied()
+        {
+            let mut pages = picked.items.iter().filter_map(|k| shown.get(*k).copied()).collect::<Vec<_>>();
+            if !pages.contains(&page) {
+                pages.push(page);
+            }
+            pages.sort_unstable();
+            pages.dedup();
+            view.pending_action = Some(crate::canvas::ViewAction::OrganizeMove {
+                from: doc.id,
+                to: view.id,
+                pages,
+                at: usize::MAX,
+                // Taking pages out of a file is a change to it: one that may not be assembled is
+                // only copied, and the user keeps it whole.
+                copy: !doc.allows_assembly(),
+            });
+        }
+    }
+}
+
+/// What a click on Organize's tab strip asked for.
+enum TabPick {
+    /// Bring tab `at` to the front.
+    Show(usize),
+    /// Add a file as a tab.
+    Add,
+    /// Close tab `at`.
+    Close(usize),
+}
+
+/// The file tabs over the grid, and what was clicked: a tab, its ×, or the + at the end. This
+/// document is the first tab and its × closes Organize, as the grid's own Close does.
+fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engine::Session, own_name: &str) -> Option<TabPick> {
+    // The strip follows the session's documents, this view's first; it is synced here so a file
+    // opened or closed as a tab joins or leaves it without the Organize code watching for it.
+    let open: Vec<(pdfcraft_engine::DocId, String, usize)> =
+        session.docs().iter().map(|d| (d.id, d.name.clone(), d.info.pages.len())).collect();
+    let (active, names): (usize, Vec<String>) = {
+        let mut files = std::mem::take(&mut view.organize_files);
+        files.sync(view.id, own_name, &open);
+        let names = files.files().iter().map(|f| f.name.clone()).collect();
+        let active = files.active();
+        view.organize_files = files;
+        (active, names)
+    };
+    let mut picked = None;
+    Bar::new(tl!("Open files"), BarKind::Tool).show(ui, |ui, _| {
+        for (at, name) in names.iter().enumerate() {
+            // The file's name, and its own × beside it: two small buttons, so the tab reads as a
+            // tab and the × is a target of its own.
+            let label = Button::new(name.as_str()).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
+            if label.show(ui).clicked() {
+                picked = Some(TabPick::Show(at));
+            }
+            let close = IconButton::new(IconId::new("close"))
+                .label(if at == 0 { tl!("Close Organize pages") } else { tl!("Close this file's tab") })
+                .show(ui)
+                .clicked();
+            if close {
+                picked = Some(TabPick::Close(at));
+            }
+        }
+        if IconButton::new(IconId::new("plus")).label(tl!("Add a file to Organize")).show(ui).clicked() {
+            picked = Some(TabPick::Add);
+        }
+    });
+    picked
+}
+
+/// Bring tab `at` to the front. The bar's actions and the page commands stay this document's, so
+/// its selection and page are kept as they are; another file's grid is read-only, and that is
+/// the pick it is made with.
+fn resolve_tab(view: &mut DocView, at: usize) {
+    view.organize_files.activate(at);
+}
+
+/// Organize pages: the file tabs, the page operations bar and a thumbnail grid (Acrobat's Organize
+/// Pages view). Click picks, ⌘-click toggles, ⇧-click extends; double-click opens the page.
+///
+/// The first tab is this view's own document and the bar's actions act on it, as they always have.
+/// Other tabs are documents opened inside Organize, read side by side: their grid takes a drag of
+/// pages into it as a move from this document ([`ViewAction::OrganizeMove`]), and pages can be
+/// dragged from it back onto this one.
 pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
     let info = &doc.info;
     let editable = doc.allows_assembly();
@@ -186,6 +314,41 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     }
     if close {
         view.organize = false;
+    }
+
+    // The file tabs: this document first, then whatever was opened inside Organize. A click brings
+    // a tab forward; the + adds a file; a tab's × closes it (this document's × closes Organize).
+    let own_name = doc.name.clone();
+    let mut close_tab = None;
+    if let Some(picked) = organize_tabs(cx.ui, view, cx.session, &own_name) {
+        match picked {
+            TabPick::Show(at) => {
+                resolve_tab(view, at);
+                return;
+            }
+            TabPick::Add => view.pending_action = Some(ViewAction::OrganizeAddFiles),
+            TabPick::Close(at) => {
+                if at == 0 {
+                    view.organize = false;
+                } else if let Some(doc) = view.organize_files.files().get(at).map(|f| f.doc) {
+                    close_tab = Some(doc);
+                }
+            }
+        }
+    }
+    if let Some(doc) = close_tab {
+        view.pending_action = Some(ViewAction::OrganizeClose(doc));
+    }
+
+    // Another tab's file gets its own grid: this document keeps its selection, page and bar, and
+    // only the grid's contents change. It comes after the bar above, so a click that adds or
+    // closes a file is not also read as an action on a page.
+    if view.organize_files.showing_other()
+        && let Some(other) = view.organize_files.shown()
+        && let Some(d) = cx.session.get(other)
+    {
+        other_tab_grid(view, d, cx);
+        return;
     }
 
     let pages = super::pictures::DocPages::new(cx.session, view.id);

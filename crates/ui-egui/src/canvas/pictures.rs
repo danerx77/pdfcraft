@@ -151,6 +151,12 @@ impl<'a> DocPages<'a> {
         }
     }
 
+    /// The document these pages belong to.
+    #[must_use]
+    pub fn doc(&self) -> DocId {
+        self.id
+    }
+
     /// Shows the pages turned by the view's rotation (degrees clockwise).
     #[must_use]
     pub fn rotated(mut self, degrees: u16) -> Self {
@@ -280,6 +286,59 @@ impl ThumbSource<PrintPage> for DocPages<'_> {
 
     fn render(&self, key: &PrintPage, request: &ThumbRequest) -> ThumbRender {
         self.render_page(key.page, request, Some(key.grayscale))
+    }
+}
+
+/// Another document's pages as an Organize tab shows them: the pages no other file has taken, and a
+/// picture revision that belongs to that document, so its pictures never borrow the view's.
+///
+/// The grid numbers the pages it draws from zero, so every key it hands in is looked up in the
+/// shown set first and the file's own page used from there on.
+pub struct TabPages<'a> {
+    pages: DocPages<'a>,
+    /// The page indices the tab shows, ascending.
+    shown: Vec<usize>,
+}
+
+impl<'a> TabPages<'a> {
+    /// The pages of `doc` its tab shows: `count` pages of it, minus the `hidden` ones.
+    pub fn new(session: &'a Session, doc: DocId, hidden: &[usize], count: usize) -> Self {
+        let shown: Vec<usize> = (0..count).filter(|p| !hidden.contains(p)).collect();
+        Self { pages: DocPages::new(session, doc), shown }
+    }
+}
+
+impl PageSource for TabPages<'_> {
+    fn page_revision(&self, page: usize) -> Option<PageRevision> {
+        // The grid stamps its pictures by document, so a page here is the tab's own document.
+        let shown = *self.shown.get(page)?;
+        Some(PageRevision { document: self.pages.doc(), page: shown })
+    }
+
+    fn page_count(&self) -> usize {
+        self.shown.len()
+    }
+
+    fn page_size(&self, page: usize) -> Size {
+        self.shown.get(page).map_or_else(|| Size::ZERO, |p| self.pages.page_size(*p))
+    }
+
+    fn page_label(&self, page: usize) -> String {
+        self.shown.get(page).map_or_else(|| (page + 1).to_string(), |p| self.pages.page_label(*p))
+    }
+}
+
+impl ThumbSource<usize> for TabPages<'_> {
+    fn revision(&self, key: &usize, request: &ThumbRequest) -> Revision {
+        // The document and page are part of the revision `DocPages` builds, so two tabs of one
+        // file never share a picture of different pages.
+        let page = self.shown.get(*key).copied().unwrap_or(*key);
+        self.pages.revision(&page, request)
+    }
+
+    fn render(&self, key: &usize, request: &ThumbRequest) -> ThumbRender {
+        let page = self.shown.get(*key).copied().unwrap_or(*key);
+        self.pages.render(&page, request)
     }
 }
 

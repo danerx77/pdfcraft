@@ -169,6 +169,26 @@ impl PdfCraftApp {
         self.try_apply_edit(ctx, edit).is_ok()
     }
 
+    /// Keep a document some Organizer tab still shows open when its last document tab closes:
+    /// the tabs are how the pages of two files are read side by side, so the files behind them
+    /// must stay. Answers whether Organizer still holds `doc`.
+    pub(crate) fn org_retain(&mut self, doc: pdfcraft_engine::DocId) -> bool {
+        self.views.iter().any(|v| v.id != doc && v.organize && v.organize_files.holds(doc))
+    }
+
+    /// Apply `edit` to `doc`, which may not be the active one (a page move touches the file the
+    /// pages come from), and leave the active tab as it was. Answers whether the edit went in.
+    pub(crate) fn org_edit(&mut self, ctx: &egui::Context, doc: pdfcraft_engine::DocId, edit: Edit) -> bool {
+        let was = self.active;
+        // Every open document has a tab of its own; one without gets none of this edit.
+        let Some(index) = self.views.iter().position(|v| v.id == doc) else { return false };
+        self.active = Some(index);
+        let applied = self.apply_edit(ctx, edit);
+        // Back to the tab that asked, which may have been replaced by the edit's own follow-ups.
+        self.active = was.filter(|i| *i < self.views.len()).or(self.active);
+        applied
+    }
+
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some((i, id)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
@@ -411,6 +431,14 @@ impl PdfCraftApp {
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
+                // A step taken back or redone changes the page count the strip recorded: a page
+                // move between files that was undone has the page back where it came from, so the
+                // tab shows the whole file rather than keep hiding a page that is there again.
+                if self.views.get(i).is_some_and(|v| v.organize) {
+                    for view in &mut self.views {
+                        view.organize_files.showed_all(id);
+                    }
+                }
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {
@@ -585,6 +613,15 @@ impl PdfCraftApp {
                 self.execute(ctx, command);
             }
             Some(crate::canvas::ViewAction::Replace { all }) => self.replace_found(ctx, i, all),
+            Some(crate::canvas::ViewAction::OrganizeAddFiles) => self.organize_add_files(),
+            Some(crate::canvas::ViewAction::OrganizeClose(doc)) => {
+                if let Some(view) = self.views.get_mut(i) {
+                    view.organize_files.remove(doc);
+                }
+            }
+            Some(crate::canvas::ViewAction::OrganizeMove { from, to, pages, at, copy }) => {
+                self.organize_move(ctx, from, to, pages, at, copy);
+            }
             None => {}
         }
         // That tab comes forward when its value was refused (its editor is open again with the

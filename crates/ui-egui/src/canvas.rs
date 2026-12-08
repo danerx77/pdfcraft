@@ -45,6 +45,7 @@ pub(crate) mod page_parts;
 pub(crate) mod page_tools;
 pub(crate) mod pictures;
 mod presenter;
+mod organize_files;
 pub mod rulers;
 pub mod scroll_speed;
 mod selection;
@@ -62,6 +63,8 @@ pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_toke
 pub use find::Find;
 use find::find_bar;
 use organize::organize_grid;
+pub(crate) use organize::organize_move_within;
+pub use organize_files::{OrganizeFile, OrganizeFiles};
 use page_menu::{FieldMenu, PageMenuAction};
 use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts};
 use page_parts::{Owner, PagePart, PageParts, PagePress};
@@ -269,6 +272,10 @@ pub struct DocView {
     pub(crate) panel_zoom_followed: f32,
     /// The page the grid scrolls into view on its next pass (Organize just opened on it).
     grid_reveal: Option<usize>,
+    /// Organize's own file tabs: the document this tab shows, plus other documents opened inside
+    /// the grid, so pages can be read side by side and moved from one to the other. The first
+    /// entry is always this view's document; [`organize`] draws the grid of the picked one.
+    pub organize_files: OrganizeFiles,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
     pub(crate) bookmarks_open: OpenSet<Vec<usize>>,
     /// How many Apply redactions steps are in effect in this view. While it is above 0, Save
@@ -513,6 +520,20 @@ pub enum ViewAction {
     },
     /// Paste copied pages after the selection.
     PastePages,
+    /// Organize: ask for files to add as tabs there (Organize ▸ Add file).
+    OrganizeAddFiles,
+    /// Organize: close the tab of document `DocId` (never the view's own; that closes Organize).
+    /// The file stays open as a document tab; Organize stops listing it.
+    OrganizeClose(DocId),
+    /// Organize: move pages of one file into another, or copy them within one file. `from` and
+    /// `to` are the documents, `pages` indices in `from` as it is now, `at` an index in `to`.
+    OrganizeMove {
+        from: DocId,
+        to: DocId,
+        pages: Vec<usize>,
+        at: usize,
+        copy: bool,
+    },
     /// Enhance ▸ Camera image: straighten what the corners enclose.
     EnhanceCamera,
     /// Leave Enhance ▸ Camera image (Cancel before Enhance page, Done after it).
@@ -654,6 +675,7 @@ impl DocView {
             panel_followed: None,
             panel_zoom_followed: 1.0,
             grid_reveal: None,
+            organize_files: OrganizeFiles::default(),
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
             redactions_applied: 0,
             redactions_undone_after_save: 0,
