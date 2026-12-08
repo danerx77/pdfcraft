@@ -248,6 +248,12 @@ echo     ok: %TARGETDIR%
 
 if /I "%KIND%"=="check" goto check_done
 
+rem ---- Cargo.lock -----------------------------------------------------------------------------
+call :step "Checking Cargo.lock against the project files"
+call :check_lock
+if defined LOCKED_FAILED goto summary
+set "LOCKED_FAILED="
+
 rem ---- the OCR models ------------------------------------------------------------------------
 if not defined FETCH_MODELS goto models_skipped
 call :step "Fetching the OCR models, which Scan and OCR needs"
@@ -360,6 +366,8 @@ if not "%WATCH%"=="0" echo     note: gave up waiting for cargo after six hours; 
 if "!CODE!"=="0" goto run_cargo_ok
 set "FAILED=1"
 set "FAILED_STEP=cargo %*"
+findstr /I /C:"because --locked was passed" "%LOG%" >nul 2>nul
+if not errorlevel 1 echo     note: Cargo.lock no longer matches the Cargo.toml files; delete Cargo.lock and run build.bat again
 echo.
 echo     FAILED: cargo %*  -  exit code !CODE!
 echo     ----------------------------------------------------------------
@@ -477,12 +485,71 @@ exit /b 0
 echo     note: assets\models does not hold both model files
 exit /b 0
 
+rem The builds run with --locked, which fails in a second when Cargo.lock no longer matches the
+rem Cargo.toml files: a dependency was added, removed or moved. That happens routinely after a
+rem merge, and the error ("cannot update the lock file ... because --locked was passed") is not
+rem something to hand to someone who just wants the app built. So the lock is checked and repaired
+rem here first, and if that cannot be done the run says what to type instead of stopping later.
+:check_lock
+if not exist "%ROOT%\Cargo.lock" goto lock_missing
+rem Both cargo probes print their own message into the probe file, which :show_log_tail_cargo
+rem then prints: what cargo thought was wrong is more use than a summary of it.
+set "LOCKERR=%TEMP%\pdfcraft-lock-probe.txt"
+> "%LOCKERR%" echo.
+rem cargo metadata reads every Cargo.toml and the lock without building anything.
+cargo metadata --locked --format-version 1 >nul 2>> "%LOCKERR%"
+if not errorlevel 1 goto lock_ok
+findstr /I /C:"because --locked was passed" "%LOCKERR%" >nul 2>nul
+if errorlevel 1 goto lock_other_error
+echo     the lock is out of date with the Cargo.toml files, so cargo cannot build with --locked
+echo     ... updating Cargo.lock; this only writes the lock, it builds nothing and needs no network
+cargo metadata --format-version 1 >nul 2>> "%LOG%"
+if errorlevel 1 goto lock_update_failed
+echo     ok: Cargo.lock updated
+>> "%LOG%" echo     ok: Cargo.lock updated for the Cargo.toml files
+del "%LOCKERR%" >nul 2>nul
+exit /b 0
+:lock_update_failed
+del "%LOCKERR%" >nul 2>nul
+set "LOCKED_FAILED=1"
+set "FAILED=1"
+set "FAILED_STEP=updating Cargo.lock"
+echo.
+echo     FAILED: Cargo.lock is out of date and cargo could not update it.
+echo     Run this once by hand, then run build.bat again:
+echo         cargo metadata --format-version 1
+echo     If that reports a package it cannot find, the network or a proxy is the problem.
+call :show_log_tail_cargo
+exit /b 1
+:lock_other_error
+echo     warning: cargo could not read the project files; the build below will say why
+call :show_log_tail_cargo
+del "%LOCKERR%" >nul 2>nul
+exit /b 0
+:lock_missing
+echo     there is no Cargo.lock, so cargo writes one while it builds
+>> "%LOG%" echo     note: Cargo.lock is missing; cargo will write one
+exit /b 0
+:lock_ok
+echo     ok: Cargo.lock matches the Cargo.toml files
+del "%LOCKERR%" >nul 2>nul
+exit /b 0
+
+rem What cargo said about the lock, in %LOCKERR%, and whether the file exists at all.
+:show_log_tail_cargo
+if not exist "%LOCKERR%" exit /b 0
+call :tail "%LOCKERR%" 12
+exit /b 0
+
 rem The lines of the log that explain a failure. :tail prints them without delayed expansion, so
 rem the `!` in cargo's quoted Rust code arrives intact.
 :show_errors
 if not exist "%LOG%" exit /b 0
-findstr /I /C:"error" /C:"panicked" /C:"could not compile" /C:"custom build command" /C:"CMake Error" /C:"LINK :" /C:"linker" /C:"No space left" "%LOG%" > "%TEMP%\pdfcraft-build-errors.txt" 2>nul
-if exist "%TEMP%\pdfcraft-build-errors.txt" call :tail "%TEMP%\pdfcraft-build-errors.txt" 40
+rem A compiler error starts its line with "error" or "warning"; " --> file:line" names where it is.
+rem Matching loose words such as "linker" or "error" anywhere pulled in step headers and notes,
+rem which is how a run once printed its own progress lines instead of the reason it failed.
+findstr /R /I /C:"^error" /C:"^warning:" /C:"^  -->" /C:"^panicked at" /C:"could not compile" /C:"CMake Error" /C:"LINK :" /C:"No space left" "%LOG%" > "%TEMP%\pdfcraft-build-errors.txt" 2>nul
+if exist "%TEMP%\pdfcraft-build-errors.txt" call :tail "%TEMP%\pdfcraft-build-errors.txt" 24
 if exist "%TEMP%\pdfcraft-build-errors.txt" del "%TEMP%\pdfcraft-build-errors.txt" >nul 2>nul
 exit /b 0
 
@@ -520,6 +587,8 @@ findstr /I /C:"Blocking waiting for file lock" "%LOG%" >nul 2>nul
 if not errorlevel 1 echo     Hint: another cargo is building this folder. Close it, or run: taskkill /IM cargo.exe /F /T
 findstr /I /C:"Access is denied" "%LOG%" >nul 2>nul
 if not errorlevel 1 echo     Hint: Windows is blocking the build folder. Allow it in Windows Security, Virus and threat protection, Ransomware protection, or set CARGO_TARGET_DIR to a folder that is allowed.
+findstr /I /C:"because --locked was passed" "%LOG%" >nul 2>nul
+if not errorlevel 1 echo     Hint: Cargo.lock no longer matches the Cargo.toml files. Delete Cargo.lock and run build.bat again; it writes a fresh one.
 :hint_done
 echo     The full compiler output is in: %LOG%
 exit /b 0

@@ -15,6 +15,7 @@ log = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-model = { workspace = true }
+# The presets are saved, restored and exported as JSON.
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 

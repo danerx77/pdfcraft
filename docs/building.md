@@ -67,6 +67,8 @@ ones with `winget` (Rust through rustup, Visual Studio Build Tools, CMake and Gi
   Japanese text in edited PDFs (optional; the app builds and runs without it);
 - writes a full transcript to `build-log.txt` and, when a step fails, prints the lines of it that
   explain the failure;
+- checks `Cargo.lock` against the `Cargo.toml` files before building, and updates the lock when a
+  merge left a dependency added or moved (`--locked` would otherwise stop the build at once);
 - can build the release app, the CLI, the tests, or just check the prerequisites;
 - keeps its window open when it ends, so a failure can be read rather than glimpsed.
 
@@ -199,6 +201,12 @@ Rust: `rustup update stable`.
 
 **`Package libxkbcommon was not found` / `The system library 'gtk+-3.0' required by crate
 'gtk-sys' was not found`** — install the development packages listed above.
+
+**`error: cannot update the lock file … because --locked was passed`** — `Cargo.lock` no longer
+matches the `Cargo.toml` files, which happens when a branch adds a dependency and the lock was not
+committed with it. `build.bat` catches this before the build and writes the lock; by hand, run
+`cargo metadata --format-version 1`, or delete `Cargo.lock` and let cargo write a fresh one. It
+needs no network unless a new crate has to be downloaded.
 
 **`warning: the models could not be fetched, so the build continues without them`** — the OCR
 models are optional. The build finishes and the app starts, with Scan & OCR turned off. Run
