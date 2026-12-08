@@ -14,9 +14,9 @@
 //! same shape.
 
 use crate::range::{Subset, select_pages};
-use crate::settings::{PAPERS, Raster};
+use crate::settings::{Orientation, PAPERS, Raster};
 use crate::spool::Duplex;
-use crate::{Binding, BookletSubset, Content, Layout, MAX_CREEP, MAX_GRID, Orientation, PageOrder, Settings, SizeMode};
+use crate::{Binding, BookletSubset, Content, Layout, MAX_CREEP, MAX_GRID, PageOrder, Settings, SizeMode};
 
 /// The base groups a preset can set, each left out when it is the dialog's own value (`None`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -247,10 +247,10 @@ impl Preset {
             if pages.is_empty() {
                 continue;
             }
-            // A rule prints its pages in page order, as its range reads: the job's order applies
-            // to the base, which is what the reverse choice is about.
+            // Reverse pages is the job's own choice and reverses every part, rules included; a
+            // rule's pages are in page order otherwise.
             let mut pages: Vec<usize> = pages;
-            if self.reverse == Some(true) || (self.reverse.is_none() && base.pages.windows(2).any(|w| w[0] > w[1])) {
+            if self.reverse == Some(true) {
                 pages.reverse();
             }
             let settings = self.over_base(base, pages, customs);
@@ -345,12 +345,12 @@ mod json {
 
     use super::*;
     use crate::names;
+    // The types the JSON maps, spelled out rather than left to `use super::*`: the glob brings in
+    // what this module makes public, and `Binding`, the limits and `Layout` are not its own names.
+    use crate::{Binding, Layout, MAX_CREEP, MAX_GRID, PageOrder};
 
-    fn opt<T>(v: Option<T>) -> serde_json::Value {
-        match v {
-            Some(v) => v,
-            None => serde_json::Value::Null,
-        }
+    fn opt<T: Into<serde_json::Value>>(v: Option<T>) -> serde_json::Value {
+        v.map_or(serde_json::Value::Null, Into::into)
     }
 
     fn size(v: SaveSize) -> serde_json::Value {
@@ -557,7 +557,7 @@ mod json {
                 Some(l) => Some(parse_layout(l)?),
                 None => None,
             },
-            duplex,
+            duplex: Some(duplex),
             grayscale: flag("grayscale"),
             collate: flag("collate"),
             content: match text("content") {
@@ -672,7 +672,8 @@ mod tests {
         assert!(p.apply(&base(3), 3, &labels(3)).is_err());
     }
 
-    /// Reverse pages reverses the base; a rule prints its own pages in page order.
+    /// Reverse pages reverses the base and each rule's pages; a rule reads in page order
+    /// otherwise, whatever the job's order is.
     #[test]
     fn reverse_applies_to_the_base_and_the_rules_read_in_order() {
         let mut p = preset(vec![rule(Some("1-2"), |r| r.grayscale = Some(true))]);
@@ -726,6 +727,14 @@ mod tests {
         // A bad mode drops the preset; a repeated name keeps the first.
         let bad = serde_json::json!([{"name": "x", "size": {"mode": "nonsense"}}]);
         assert_eq!(from_json(&bad), Some(Vec::new()));
+        // Two-sided reads back as it was written: "printer" is `Some(None)`, a name the printer
+        // reads; an unknown one drops the preset.
+        let read = from_json(&serde_json::json!([{"name": "x", "duplex": "printer"}])).unwrap();
+        assert_eq!(read[0].duplex, Some(None), "left to the printer");
+        let read = from_json(&serde_json::json!([{"name": "x", "duplex": "short-edge"}])).unwrap();
+        assert_eq!(read[0].duplex, Some(Some(Duplex::ShortEdge)));
+        let read = from_json(&serde_json::json!([{"name": "x", "duplex": "sideways"}])).unwrap();
+        assert!(read.is_empty(), "an unknown two-sided choice drops the preset");
         let twice = serde_json::json!([{"name": "x"}, {"name": "x", "grayscale": true}]);
         let read = from_json(&twice).unwrap();
         assert_eq!(read.len(), 1);

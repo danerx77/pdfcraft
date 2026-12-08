@@ -56,7 +56,7 @@ pub use spool::{open_printer_preferences, printer_default_paper, printer_paper_i
 /// Each `parse_*` returns `None` for an unknown name (settings and tool arguments are
 /// untrusted input; the caller keeps its default).
 pub mod names {
-    use super::{Binding, Content, SizeMode, spool::Duplex};
+    use super::{Binding, Content, Orientation, SizeMode, spool::Duplex};
 
     /// Two-sided printing as `doc_print` names it: `None` leaves it to the printer (`printer`).
     pub fn duplex(duplex: Option<Duplex>) -> &'static str {
