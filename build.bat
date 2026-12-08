@@ -279,8 +279,8 @@ echo     models:         skipped as asked; Scan and OCR will find none.
 rem ---- build ----------------------------------------------------------------------------------
 if /I "%KIND%"=="test" goto build_tests
 call :step "Building"
-echo     a first build compiles a few hundred crates and can take 10-25 minutes, so a line below
-echo     every few seconds shows it is still going; cargo's own lines go to build-log.txt.
+echo     a first build compiles a few hundred crates and can take 10-25 minutes. Every 30 seconds
+echo     a line appears with the time so far and the last thing cargo said; all of it is in the log.
 if /I "%KIND%"=="app" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft
 if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-cli
 if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
@@ -379,27 +379,50 @@ echo     ok: cargo %*   (finished at %TIME:~0,8%)
 >> "%LOG%" echo     ok: cargo %*   (finished at %TIME:~0,8%)
 exit /b 0
 
-rem Until the background cargo writes its exit code: a line every five seconds with the elapsed
-rem time and the size of the log, so a quiet stretch is visibly a quiet stretch and not a hang.
-rem 4320 looks are six hours, after which cargo is treated as wedged rather than waited on.
+rem Until the background cargo writes its exit code: every 30 seconds a line with the elapsed
+rem time, the size of the log and the last line cargo wrote, so the screen always shows what the
+rem build is doing right now instead of a still picture. 4320 looks are six hours, after which
+rem cargo is treated as wedged rather than waited on.
 :watch_cargo
 set "TICKS=0"
+set "QUIET=0"
 :watch_cargo_loop
 if exist "%STATUS%" exit /b 0
 ping -n 6 127.0.0.1 >nul 2>nul
 set /a TICKS+=1
+set /a QUIET+=1
 if !TICKS! GEQ 4320 exit /b 1
+if !QUIET! LSS 6 goto watch_cargo_loop
+set "QUIET=0"
+call :elapsed
 set "SIZE=0"
 for %%F in ("%LOG%") do set /a SIZE=%%~zF/1024
-if !TICKS! EQU 1 echo     ... still working, the log is !SIZE! KB and cargo is writing to it
-rem A parenthesis inside an echo that sits in a block would close the block, so the two tests are
-rem written one after the other rather than as an if ... ( ... ) group.
-set /a MINS=!TICKS!/12
-set /a RATE=!MINS!%%5
-if !MINS! LSS 1 goto watch_cargo_loop
-if not !RATE! EQU 0 goto watch_cargo_loop
-echo     ... still working: !MINS! min so far, the log is !SIZE! KB; one large crate can take several
+echo     ... !CLOCK! so far, the log is !SIZE! KB; cargo last said:
+call :last_line "%LOG%"
 goto watch_cargo_loop
+
+rem Set %CLOCK% to the minutes and seconds the wait has taken, as m:ss. Five seconds a look.
+:elapsed
+set /a SECS=TICKS*5
+set /a MM=SECS/60
+set /a SS=SECS-MM*60
+if !SS! LSS 10 set "SS=0!SS!"
+set "CLOCK=!MM!:!SS!"
+exit /b 0
+
+rem Print the last line of %1, indented under the line above, to show what a background command
+rem is doing. findstr numbers the lines, so the last one is the last with a number; the numbered
+rem form also keeps blank lines out of the way. Nothing at all is printed when the file is empty,
+rem so the screen does not claim cargo said something when it has not started.
+:last_line
+if not exist "%~1" exit /b 0
+set "LASTLINE="
+for /f "usebackq delims=" %%L in (`findstr /N "^" "%~1"`) do set "LASTLINE=%%L"
+if not defined LASTLINE exit /b 0
+set "LASTLINE=!LASTLINE:*:=!"
+if not defined LASTLINE exit /b 0
+echo       !LASTLINE!
+exit /b 0
 
 rem The OCR models. `cargo xtask models` downloads through curl, which prints nothing while it
 rem transfers when its output is not a terminal, so the step would otherwise sit silent for

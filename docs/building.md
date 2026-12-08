@@ -72,10 +72,11 @@ ones with `winget` (Rust through rustup, Visual Studio Build Tools, CMake and Gi
 - can build the release app, the CLI, the tests, or just check the prerequisites;
 - keeps its window open when it ends, so a failure can be read rather than glimpsed.
 
-Every step header carries the time it started, and a long step prints a line every five seconds
-with the elapsed time and the size of the log, so a quiet stretch is visibly a quiet stretch and
-not a hang. cargo's own output — one line per crate compiled, each test binary's results — goes to
-`build-log.txt`; the screen shows the heartbeat, and the log is always complete.
+Every step header carries the time it started, and a long step prints a line every 30 seconds with
+the time so far, the size of the log and the last line cargo wrote — so the screen names the crate
+being compiled and a quiet stretch is visibly a quiet stretch, not a hang. cargo's own output, one
+line per crate compiled and each test binary's results, goes to `build-log.txt`; the screen shows
+the heartbeat, and the log is always complete.
 
 The OCR model download cannot show a percentage: `cargo xtask models` fetches through `curl`,
 which reports no progress when it is not writing to a terminal. `build.bat` runs that fetch in the
