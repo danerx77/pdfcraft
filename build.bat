@@ -388,6 +388,7 @@ rem cargo is treated as wedged rather than waited on.
 :watch_cargo
 set "TICKS=0"
 set "QUIET=0"
+set "LASTSIZE=-1"
 :watch_cargo_loop
 if exist "%STATUS%" exit /b 0
 ping -n 6 127.0.0.1 >nul 2>nul
@@ -401,15 +402,25 @@ set "SIZE=0"
 for %%F in ("%LOG%") do set /a SIZE=%%~zF/1024
 echo     ... !CLOCK! so far, the log is !SIZE! KB; cargo last said:
 call :last_line "%LOG%"
+rem A release build spends minutes inside one crate and prints nothing meanwhile, so the same
+rem size twice is normal; minutes of the same size is what a stuck build also looks like. Say it
+rem once, naming the crate, instead of repeating the line with no explanation.
+if not !SIZE! == !LASTSIZE! goto watch_cargo_moved
+if !TICKS! LSS 24 goto watch_cargo_loop
+echo       (the log has not grown for !MINS! min; the crate above is still compiling)
+goto watch_cargo_loop
+:watch_cargo_moved
+set "LASTSIZE=!SIZE!"
 goto watch_cargo_loop
 
-rem Set %CLOCK% to the minutes and seconds the wait has taken, as m:ss. Five seconds a look.
+rem Set %CLOCK% to the minutes and seconds the wait has taken, as m:ss, and %MINS% to the whole
+rem minutes. Five seconds a look.
 :elapsed
 set /a SECS=TICKS*5
-set /a MM=SECS/60
-set /a SS=SECS-MM*60
+set /a MINS=SECS/60
+set /a SS=SECS-MINS*60
 if !SS! LSS 10 set "SS=0!SS!"
-set "CLOCK=!MM!:!SS!"
+set "CLOCK=!MINS!:!SS!"
 exit /b 0
 
 rem Print the last line of %1, indented under the line above, to show what a background command
