@@ -11,6 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::MarkKind;
 use pdfcraft_ui_egui::PdfCraftApp;
+use pdfcraft_ui_egui::settings::import_json;
 use serde_json::json;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -154,6 +155,47 @@ fn type_into(h: &mut Rig, label: &str, text: &str) {
 
 fn ok_disabled(h: &Rig) -> bool {
     h.query_by(|n| n.label().as_deref() == Some("OK") && n.is_disabled()).is_some()
+}
+
+/// An app as a start of the next run makes it.
+fn fresh_app() -> PdfCraftApp {
+    crate::control::new_app()
+}
+
+/// #8554: the Header and Footer dialog's choices are remembered across a restart — its text,
+/// face, size, colour, underline, margins and numbering — while the pages they go on stay the
+/// job's.
+#[test]
+fn header_and_footer_choices_are_remembered_across_a_restart() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    // The centre header takes text, and the footer boxes stay empty: the pages are the job's.
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Quarterly"));
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.size", json!(11.0));
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.underline", json!(true));
+    // OK takes them as the dialog's last choices, as well as applying the header.
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(!is_open(&h));
+    // As the settings store writes it: config.toml, whose values are JSON text where the app keeps
+    // a structure.
+    let snapshot = h.state().settings_snapshot();
+    let saved = toml::to_string(&snapshot).unwrap();
+    assert!(saved.contains("header_footer"), "the choices are kept: {saved}");
+    let reloaded: pdfcraft_ui_egui::settings::PdfCraftSettings = toml::from_str(&saved).unwrap();
+    let mut app = fresh_app();
+    app.apply_settings(&reloaded);
+    let hf = &app.marks_draft.hf;
+    assert_eq!(hf.text[1], "Quarterly");
+    assert_eq!(hf.font_size, 11.0);
+    assert!(hf.underline);
+    assert_eq!(hf.text[0], "", "the boxes not typed in stay empty");
+    assert_eq!(hf.margins, pdfcraft_engine::HeaderFooter::default().margins, "the margins were not changed");
+    // A header and footer that isn't the kept shape leaves the dialog at its defaults.
+    let mut app = fresh_app();
+    app.apply_settings(&import_json(r#"{"marks": {"header_footer": {"text": 5}}}"#).0);
+    assert_eq!(app.marks_draft.hf, pdfcraft_engine::HeaderFooter::default());
 }
 
 #[test]

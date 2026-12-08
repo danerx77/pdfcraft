@@ -30,6 +30,7 @@ pub(super) mod standards_ui;
 pub(crate) mod summarize;
 pub(super) mod word_count_ui;
 
+pub(crate) use marks_ui::HeaderFooterRemembered;
 pub(crate) use prompts::shorten_middle;
 
 /// Drop (and zeroize) the Sign password draft once Sign is no longer the active window: Sign is a window beside the

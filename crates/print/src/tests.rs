@@ -1255,6 +1255,29 @@ fn architectural_sheets_preserve_full_scale() {
     assert!(fit[0].placed[0].matrix.0[0] < 1.0, "Fit adds margins and must not masquerade as full scale");
 }
 
+/// #8554: a page larger than the paper prints fitted to it, not at 100% with its edges cut off.
+/// An A2 page (420 × 594 mm) on A3 paper comes out scaled down (Shrink), while a page that fits
+/// keeps its size.
+#[test]
+fn an_a2_page_prints_fitted_on_a3_paper() {
+    let a2 = PAPERS.iter().find(|(name, _)| *name == "A2").unwrap().1;
+    let a3 = PAPERS.iter().find(|(name, _)| *name == "A3").unwrap().1;
+    // Shrink is what Acrobat and every other reader do with a page too large for the sheet.
+    let s = Settings { pages: vec![0], paper: a3, orientation: Orientation::Auto, layout: Layout::Size(SizeMode::Shrink), ..Settings::default() };
+    let sheets = layout(&[a2], &s).unwrap();
+    assert_eq!(sheets.len(), 1);
+    let (w, h) = sheets[0].size;
+    assert!((w - a3.0.min(a3.1)).abs() < 0.01 && (h - a3.0.max(a3.1)).abs() < 0.01, "on A3 paper: {:?}", sheets[0].size);
+    let scale = sheets[0].placed[0].matrix.0[0];
+    assert!(scale < 1.0 && scale > 0.6, "A2 shrinks onto A3, not to nothing: {scale}");
+    // Actual size keeps 100%: the sheet cuts the A2 page's edges, as the dialog says it will.
+    let actual = Settings { layout: Layout::Size(SizeMode::Actual), ..s };
+    assert_eq!(layout(&[a2], &actual).unwrap()[0].placed[0].matrix.0[0], 1.0);
+    // A page smaller than the sheet is not blown up by Shrink.
+    let a4 = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
+    assert_eq!(layout(&[a4], &s).unwrap()[0].placed[0].matrix.0[0], 1.0);
+}
+
 /// A sheet matches a preset either way round and rounded to whole points, but not half a point off;
 /// empty, negative, infinite, NaN and custom sizes match none.
 #[test]

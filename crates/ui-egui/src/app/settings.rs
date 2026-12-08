@@ -58,6 +58,8 @@ pub struct Print {
     pub print_paper_overridden: Option<bool>,
     /// JSON text: each printer's setup.
     pub print_printers: Option<String>,
+    /// JSON text: the saved print presets (paper, sizing and the rules that set pages apart).
+    pub print_presets: Option<String>,
     pub duplex: Option<String>,
     pub grayscale: Option<bool>,
     pub collate: Option<bool>,
@@ -72,6 +74,19 @@ pub struct Print {
 impl Print {
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "print";
+}
+
+/// The Header and Footer dialog's last choices, so the next opening starts from them (#8554).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Marks {
+    /// JSON text: the header and footer dialog's choices (`HeaderFooterRemembered`).
+    pub header_footer: Option<String>,
+}
+
+impl Marks {
+    /// The table's name in `config.toml`.
+    pub const KEY: &'static str = "marks";
 }
 
 /// Display defaults, units, language, Fill & Sign defaults and panel switches.
@@ -250,6 +265,7 @@ impl Session {
 pub struct PdfCraftSettings {
     pub layout: Layout,
     pub print: Print,
+    pub marks: Marks,
     pub behavior: Behavior,
     pub view: View,
     pub comment: Comment,
@@ -647,6 +663,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             print_paper_size: r.typed("print_paper_size"),
             print_paper_overridden: r.bool("print_paper_overridden"),
             print_printers: r.text("print_printers"),
+            print_presets: r.text("print_presets"),
             duplex: r.string("duplex"),
             grayscale: r.bool("grayscale"),
             collate: r.bool("collate"),
@@ -763,7 +780,12 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let session = Session { last_session: root.get("last_session").and_then(session_text) };
 
-    (PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }, errors)
+    let marks = {
+        let mut r = Reader::new(&root, Marks::KEY, &mut errors);
+        Marks { header_footer: r.text("header_footer") }
+    };
+
+    (PdfCraftSettings { layout, print, marks, behavior, view, comment, signature, dock, recent, hotbar, session }, errors)
 }
 
 /// A saved session as the JSON text of the current [`craft::platform::session::Session`]. The last

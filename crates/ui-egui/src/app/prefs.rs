@@ -25,6 +25,16 @@ fn parsed(text: &Option<String>) -> Option<serde_json::Value> {
     text.as_deref().and_then(|t| serde_json::from_str(t).ok())
 }
 
+/// [`parsed`] for a setting kept as JSON text: `config.toml` keeps that text as a string, and a
+/// file written by hand (or an exported settings JSON) may quote it once more, so a string of a
+/// string is read once more too.
+fn parsed_kept(text: &Option<String>) -> Option<serde_json::Value> {
+    match parsed(text)? {
+        serde_json::Value::String(inner) => serde_json::from_str(&inner).ok(),
+        value => Some(value),
+    }
+}
+
 /// `value` as the JSON text a setting keeps; `None` when it cannot be written.
 fn json_text(value: &impl serde::Serialize) -> Option<String> {
     serde_json::to_string(value).ok()
@@ -164,6 +174,7 @@ impl PdfCraftApp {
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
+            print_presets: crate::print_ui::presets_to_json(&d.presets).and_then(|v| json_text(&v)),
             duplex: Some(print_names::duplex(d.duplex).to_string()),
             grayscale: Some(d.grayscale),
             collate: Some(d.collate),
@@ -259,7 +270,10 @@ impl PdfCraftApp {
         let hotbar = settings::Hotbar { tools: Some(self.hotbar.tools.clone()) };
         // Kept only while the preference is on.
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
-        PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
+        // The Header and Footer dialog's choices (#8554): its boxes, face and margins, not the
+        // pages they go on.
+        let marks = settings::Marks { header_footer: json_text(&crate::dialogs::HeaderFooterRemembered::of(&self.marks_draft.hf).to_json()) };
+        PdfCraftSettings { layout, print, marks, behavior, view, comment, signature, dock, recent, hotbar, session }
     }
 
     /// Hands the app the settings store it saves the preferences to from now on (the launch opens it).
@@ -276,10 +290,20 @@ impl PdfCraftApp {
         self.apply_layout(&s.layout);
         self.apply_behavior(&s.behavior);
         self.apply_print(&s.print);
+        self.apply_marks(&s.marks);
         self.apply_view(&s.view);
         self.apply_comment(&s.comment);
         self.apply_signature(&s.signature);
         self.apply_session(&s.session);
+    }
+
+    /// The Header and Footer dialog's remembered choices (#8554): its text, face, size, colour,
+    /// underline, margins and numbering, so the next opening starts from them. The pages to put
+    /// them on stay the job's.
+    fn apply_marks(&mut self, s: &settings::Marks) {
+        if let Some(hf) = parsed_kept(&s.header_footer).and_then(|v| crate::dialogs::HeaderFooterRemembered::from_json(&v)) {
+            self.marks_draft.hf = hf.into_header_footer();
+        }
     }
 
     fn apply_hotbar(&mut self, s: &settings::Hotbar) {
@@ -432,6 +456,9 @@ impl PdfCraftApp {
         }
         if let Some(setups) = parsed(&p.print_printers).and_then(|v| crate::print_ui::setups_from_json(&v)) {
             self.print_draft.setups = setups;
+        }
+        if let Some(presets) = parsed_kept(&p.print_presets).and_then(|v| crate::print_ui::presets_from_json(&v)) {
+            self.print_draft.presets = presets;
         }
         // The Print dialog's remembered choices (#2001). Settings are untrusted: an unknown name
         // or a scale outside the dialog's range keeps the default. The scale is applied before the

@@ -19,8 +19,19 @@ mod draft;
 mod setups;
 mod sheet;
 
-pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
+pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PresetDraft, PrintDraft, RuleDraft, Which};
 pub use setups::PrinterSetup;
+
+/// The saved print presets as the settings file keeps them (#8554 (e)); `None` when there are
+/// none, so the settings file stays uncluttered.
+pub(crate) fn presets_to_json(presets: &[print::Preset]) -> Option<serde_json::Value> {
+    (!presets.is_empty()).then(|| print::preset::to_json(presets))
+}
+
+/// The presets read back; anything this build can't read is skipped, never guessed at.
+pub(crate) fn presets_from_json(v: &serde_json::Value) -> Option<Vec<print::Preset>> {
+    print::preset::from_json(v)
+}
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
 
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
@@ -545,31 +556,53 @@ impl PdfCraftApp {
                 self.read_label_crops(id);
             }
         }
-        let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
-        let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+        // The document is read for what printing needs and let go of, so each part can be laid out
+        // from it below (a part's print borrows the session mutably).
+        let (name, labels, sizes) = {
+            let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
+            let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+            let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
+            (doc.name.clone(), labels, sizes)
+        };
         // `settings` words its errors for the person already.
-        let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
-        let name = doc.name.clone();
-        let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        let settings = self.print_draft.settings(labels.len(), &labels)?;
+        // The preset chosen in the Templates rows (#8554 (e)) splits the print: the base prints
+        // the pages no rule takes, and each rule's pages print apart, with their own paper, size,
+        // orientation and colour. A print with no preset, or one whose rules took no page, is the
+        // single job it always was.
+        let parts = self.print_parts(&settings, labels.len(), &labels)?;
+        let single = parts.len() == 1;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
             Some(printer) if printer == crate::web_print::BROWSER_PRINTER => {
-                let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
-                let sheets = print::layout(&sizes, &settings).map_err(|e| e.to_string())?;
+                // The browser prints one job; a preset that makes several is a printer's.
+                if !single {
+                    return Err(tl!("A print with templates prints on a printer, not in the browser.").to_string());
+                }
+                let Some(part) = parts.into_iter().next() else { return Err(tl!("There is no page to print.").to_string()) };
+                let sheets = print::layout(&sizes, &part.settings).map_err(|e| e.to_string())?;
+                let bytes = self.session.print_pdf(id, &part.settings).map_err(|e| e.to_string())?;
                 self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect())
             }
             Some(printer) => {
-                let mut job = self.print_draft.job(&name);
-                // CUPS is told which way the sheets run (#2713), unless a driver choice already
-                // says; Windows' print ticket already is.
-                let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
-                if let Ok(sheets) = print::layout(&sizes, &settings) {
-                    print::add_cups_orientation(&mut job.options, &sheets);
+                // Each part is prepared and spooled in turn (#8554 (e)): a job of its own, so the
+                // printer sees the paper, colour and pictures that part asks for.
+                let jobs = self.part_jobs(id, &name, &parts, &sizes)?;
+                if !single {
+                    let n = parts.len().to_string();
+                    self.notify_fmt(tl!("Printing in {n} parts…"), &[("n", &n)]);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_parts_to_spooler(printer, jobs)
             }
-            None => self.save_print_pdf(&name, bytes),
+            None => {
+                if !single {
+                    return Err(tl!("A print with templates is sent to a printer; saving it as one file would lose the templates.").to_string());
+                }
+                let Some(part) = parts.into_iter().next() else { return Err(tl!("There is no page to print.").to_string()) };
+                let bytes = self.session.print_pdf(id, &part.settings).map_err(|e| e.to_string())?;
+                self.save_print_pdf(&name, bytes)
+            }
         }?;
         // What this printer printed with is what it starts with next time (#2001).
         if to_printer {
@@ -578,34 +611,142 @@ impl PdfCraftApp {
         Ok(sent)
     }
 
-    /// Spool a job off the UI thread: on Windows every sheet is rendered at the printer's
-    /// resolution first, which can take minutes for a long document. The dialog closes at once,
-    /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
-    /// arrives as a notice.
+    /// The print-ready bytes and the spooler job of each part (#8554 (e)), titled so the queue
+    /// tells them apart. A part's own colour and pictures decide grey, as a preset may set them.
+    fn part_jobs(
+        &self,
+        id: pdfcraft_engine::DocId,
+        name: &str,
+        parts: &[print::Part],
+        sizes: &[(f64, f64)],
+    ) -> Result<Vec<(Vec<u8>, spool::Job)>, String> {
+        let titles = self.part_titles(name, parts);
+        let mut jobs = Vec::with_capacity(parts.len());
+        for (title, part) in titles.iter().zip(parts) {
+            let bytes = self.session.print_pdf(id, &part.settings).map_err(|e| e.to_string())?;
+            let (grayscale, raster) = (part.grayscale, part.settings.raster.clone());
+            let mut job = self.print_draft.job_for(title, grayscale, raster.as_ref());
+            // CUPS is told which way the sheets run (#2713), unless a driver choice already says;
+            // Windows' print ticket already is.
+            if let Ok(sheets) = print::layout(sizes, &part.settings) {
+                print::add_cups_orientation(&mut job.options, &sheets);
+            }
+            jobs.push((bytes, job));
+        }
+        Ok(jobs)
+    }
+
+    /// The print split into parts by the preset chosen in the Templates rows (#8554 (e)). A
+    /// preset that took no page returns the whole print as one part; a range a rule names that the
+    /// document has no page for is an error worded for the person.
+    fn print_parts(&self, settings: &print::Settings, count: usize, labels: &[String]) -> Result<Vec<print::Part>, String> {
+        let Some(preset) = self.print_draft.preset_pick.as_deref().and_then(|n| self.print_draft.preset(n)) else {
+            return Ok(vec![print::Part { label: String::new(), settings: settings.clone(), grayscale: None }]);
+        };
+        let customs = self.print_draft.papers_by_name();
+        // A page range the person typed reads back in their language (#8554).
+        let parts = preset.apply_with_papers(settings, count, labels, &customs).map_err(|e| e.said(&crate::i18n::words))?;
+        Ok(if parts.is_empty() { vec![print::Part { label: String::new(), settings: settings.clone(), grayscale: None }] } else { parts })
+    }
+
+    /// What each part is called in the print queue: the document, and the pages the part prints
+    /// when there is more than one, so the person can tell them apart.
+    fn part_titles(&self, name: &str, parts: &[print::Part]) -> Vec<String> {
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let pages = Self::pages_text(&part.settings.pages);
+                if part.label.is_empty() {
+                    let (number, count) = ((i + 1).to_string(), parts.len().to_string());
+                    let args = [("name", name), ("number", number.as_str()), ("count", count.as_str()), ("pages", pages.as_str())];
+                    crate::i18n::fmt(tl!("{name} — part {number} of {count} ({pages})"), &args)
+                } else {
+                    let args = [("name", name), ("label", part.label.as_str()), ("pages", pages.as_str())];
+                    crate::i18n::fmt(tl!("{name} — {label} ({pages})"), &args)
+                }
+            })
+            .collect()
+    }
+
+    /// The job's pages as the queue names the part: numbers, joined in runs (`1-3, 8`).
+    fn pages_text(pages: &[usize]) -> String {
+        if pages.iter().copied().eq(0..pages.len()) {
+            return tl!("All pages").to_string();
+        }
+        let mut sorted = pages.to_vec();
+        sorted.sort_unstable();
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for p in sorted {
+            match runs.last_mut() {
+                Some((_, end)) if *end + 1 == p => *end = p,
+                _ => runs.push((p, p)),
+            }
+        }
+        const MAX: usize = 4;
+        let mut text = runs
+            .iter()
+            .take(MAX)
+            .map(|(a, b)| if a == b { format!("{}", a + 1) } else { format!("{}-{}", a + 1, b + 1) })
+            .collect::<Vec<_>>()
+            .join(", ");
+        if runs.len() > MAX {
+            text.push_str(", …");
+        }
+        text
+    }
+
+    /// Spool a print's parts off the UI thread: on Windows every sheet is rendered at the
+    /// printer's resolution first, which can take minutes for a long document. The dialog closes
+    /// at once, the progress card counts the sheets as they reach the spooler, and the spooler's
+    /// answer arrives as a notice. Each part goes in turn (#8554 (e)); the first that fails stops
+    /// the rest, with the part named.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_parts_to_spooler(&mut self, printer: String, parts: Vec<(Vec<u8>, spool::Job)>) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
         let progress = count.clone();
         let wake = self.print_tasks.wake.clone();
         let spooler = self.spooler.clone();
+        let total = parts.len();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
-                // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
-                // (#5131): work on the whole file, kept off the UI thread with the rest.
-                // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
-                // drivers print them as they are.
-                let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
-                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                match &spooler {
-                    Some(submit) => submit(&bytes, &job),
-                    None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
-                        progress.set(sent, sheets);
-                        wake.wake();
-                    })
-                    .map_err(|e| e.to_string()),
+                let mut sent = 0usize;
+                for (bytes, mut job) in parts {
+                    // On Windows grayscale makes the pages grey (#5806) and large pictures become
+                    // tiles (#5131): work on the whole file, kept off the UI thread with the rest.
+                    // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
+                    // (v4) drivers print them as they are.
+                    let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
+                    let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
+                    let answer = match &spooler {
+                        Some(submit) => submit(&bytes, &job),
+                        // Each part is counted as it reaches the spooler; a part's sheets start
+                        // again, which is what the card says it is sending.
+                        None => spool::submit_with_progress(&bytes, &job, &mut |done, sheets| {
+                            progress.set(done, sheets);
+                            wake.wake();
+                        })
+                        .map_err(|e| e.to_string()),
+                    };
+                    if let Err(e) = answer {
+                        // The parts already on the printer stay there; the rest don't print, and the
+                        // answer names the part that failed.
+                        if total <= 1 {
+                            return Err(e);
+                        }
+                        let (part, of) = ((sent + 1).to_string(), total.to_string());
+                        let (title, e) = (job.title.trim(), e);
+                        return Err(crate::i18n::fmt(
+                            tl!("part {part} of {total} (\"{title}\") did not print: {e}"),
+                            &[("part", &part), ("total", &of), ("title", title), ("e", &e)],
+                        ));
+                    }
+                    sent += 1;
+                    wake.wake();
                 }
+                Ok(String::new())
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
@@ -614,11 +755,25 @@ impl PdfCraftApp {
         Ok(PrintStart::Sent)
     }
 
-    /// A browser has no spooler: `submit` answers at once.
+    /// [`Self::send_parts_to_spooler`] for the browser, which has no spooler: its parts go one
+    /// after the other, and the first that fails stops the rest.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
-        let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg));
+    fn send_parts_to_spooler(&mut self, printer: String, parts: Vec<(Vec<u8>, spool::Job)>) -> Result<PrintStart, String> {
+        let total = parts.len();
+        for (sent, (bytes, job)) in parts.into_iter().enumerate() {
+            if let Err(e) = spool::submit(&bytes, &job) {
+                if total <= 1 {
+                    return Err(e.to_string());
+                }
+                let (part, of, e) = ((sent + 1).to_string(), total.to_string(), e.to_string());
+                let title = job.title.trim();
+                return Err(crate::i18n::fmt(
+                    tl!("part {part} of {total} (\"{title}\") did not print: {e}"),
+                    &[("part", &part), ("total", &of), ("title", title), ("e", &e)],
+                ));
+            }
+        }
+        self.report_print_job(&printer, Ok(String::new()));
         Ok(PrintStart::Sent)
     }
 
@@ -811,6 +966,35 @@ mod tests {
 
     /// A paper box as the dialog might draw it.
     const PANE: Option<egui::Vec2> = Some(egui::vec2(296.0, 356.0));
+
+    /// #8554 (e): a print with no preset is one part; the picked preset's rules split it, and the
+    /// queue names each part by the pages it prints.
+    #[test]
+    fn a_preset_splits_the_print_into_parts_the_queue_can_tell_apart() {
+        use pdfcraft_engine::print::{PageRange, PresetRule};
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let labels: Vec<String> = (1..=4).map(|i| i.to_string()).collect();
+        let settings = print::Settings { pages: vec![0, 1, 2, 3], ..print::Settings::default() };
+        let one = app.print_parts(&settings, 4, &labels).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].settings.pages, [0, 1, 2, 3]);
+        let preset = print::Preset {
+            name: "Report".into(),
+            rules: vec![PresetRule { pages: Some(PageRange { text: "2-3".into() }), grayscale: Some(true), ..PresetRule::default() }],
+            ..print::Preset::default()
+        };
+        app.print_draft.presets.push(preset);
+        app.print_draft.preset_pick = Some("Report".into());
+        let parts = app.print_parts(&settings, 4, &labels).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1].settings.pages, [1, 2]);
+        assert_eq!(parts[1].grayscale, Some(true), "black and white, as the rule says");
+        let titles = app.part_titles("doc.pdf", &parts);
+        assert_eq!(titles, ["doc.pdf — part 1 of 2 (1, 4)".to_string(), "doc.pdf — 2-3 (2-3)".to_string()]);
+        assert_eq!(PdfCraftApp::pages_text(&[0, 1, 2, 3]), "All pages");
+        assert_eq!(PdfCraftApp::pages_text(&[2, 0, 1, 5]), "1-3, 6");
+    }
 
     #[test]
     fn current_page_preview_uses_positions_and_selection_guards() {

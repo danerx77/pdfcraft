@@ -1030,6 +1030,139 @@ fn print_restricted_documents_say_so_before_the_dialog() {
     assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow printing"));
 }
 
+/// #8554 (e): a preset saved from the dialog keeps its base groups and its rules through the
+/// settings file, and a start of the app reads it back whole.
+#[test]
+fn a_saved_preset_comes_back_with_its_rules() {
+    use pdfcraft_engine::print::{Orientation, PageRange, PresetRule, SaveSize, SizeMode};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    let rules = vec![
+        PresetRule { pages: Some(PageRange { text: "1".into() }), grayscale: Some(true), ..PresetRule::default() },
+        PresetRule {
+            pages: Some(PageRange { text: "2-3".into() }),
+            paper: Some("A3".into()),
+            size: Some(SaveSize::Custom(80.0)),
+            ..PresetRule::default()
+        },
+    ];
+    let paper = {
+        let draft = &mut h.state_mut().print_draft;
+        draft.orientation = Orientation::Landscape;
+        draft.size = SizeMode::Shrink;
+        draft.grayscale = true;
+        let name = draft.save_preset("Quarterly", rules.clone()).expect("a preset with a name and a rule saves");
+        assert_eq!(name, "Quarterly");
+        assert_eq!(draft.preset_pick, None, "saving does not apply it");
+        draft.paper_name()
+    };
+    // The settings file carries it, and a start of the app reads it back whole.
+    let saved = saved_json(h.state());
+    let mut app = crate::control::new_app();
+    restore(&mut app, &saved);
+    assert_eq!(app.print_draft.presets.len(), 1);
+    let read = &app.print_draft.presets[0];
+    assert_eq!(read.rules, rules);
+    assert_eq!(read.orientation, Some(Orientation::Landscape));
+    assert_eq!(read.size, Some(SaveSize::Shrink));
+    assert_eq!(read.paper.as_deref(), Some(paper.as_str()), "the dialog's paper is the preset's base");
+    assert_eq!(read.grayscale, Some(true));
+    // Removing it takes it off the list, and the settings file then holds none.
+    app.print_draft.remove_preset("Quarterly");
+    assert!(app.print_draft.presets.is_empty());
+    // And a start of the app on those settings has none back.
+    let mut again = crate::control::new_app();
+    restore(&mut again, &saved_json(&app));
+    assert!(again.print_draft.presets.is_empty());
+}
+
+/// Applying a preset lays its paper, sizing, colour and handling over the dialog, and leaving the
+/// pages to the Pages row: a print of a chapter still prints the chapter.
+#[test]
+fn applying_a_preset_sets_the_dialog_and_keeps_the_pages() {
+    use pdfcraft_engine::print::{Binding, Layout, Orientation, PageRange, PresetRule};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    let draft = &mut h.state_mut().print_draft;
+    draft.range = "1-2".into();
+    draft.which = pdfcraft_ui_egui::PrintWhich::Range;
+    let preset = pdfcraft_engine::print::Preset {
+        name: "Booklet A4".into(),
+        paper: Some("A4".into()),
+        orientation: Some(Orientation::Landscape),
+        layout: Some(pdfcraft_engine::print::SaveLayout::Booklet {
+            subset: pdfcraft_engine::print::BookletSubset::BothSides,
+            binding: Binding::Left,
+            creep: 1.5,
+        }),
+        rules: vec![PresetRule { pages: Some(PageRange { text: "2".into() }), grayscale: Some(true), ..PresetRule::default() }],
+        ..Default::default()
+    };
+    draft.presets.insert(0, preset.clone());
+    draft.preset_pick = Some(preset.name.clone());
+    draft.apply_preset(&preset);
+    assert_eq!(draft.paper_name(), "A4");
+    assert_eq!(draft.orientation, Orientation::Landscape);
+    assert_eq!(draft.handling, pdfcraft_ui_egui::PrintHandling::Booklet);
+    assert_eq!(draft.creep, 1.5);
+    assert_eq!(draft.which, pdfcraft_ui_egui::PrintWhich::Range, "the Pages row stays the job's");
+    assert_eq!(draft.range, "1-2");
+    let labels = ["1".to_string(), "2".to_string(), "3".to_string()];
+    let settings = draft.settings(3, &labels).expect("the booklet lays out");
+    assert!(matches!(settings.layout, Layout::Booklet { binding: Binding::Left, .. }), "{:?}", settings.layout);
+    assert_eq!(settings.pages, [0, 1], "the Pages row's pages, not the preset's rules");
+    assert_eq!(settings.paper, pdfcraft_engine::print::PAPERS[4].1, "A4");
+    // The preset's rule takes page 2 out of that print and prints it apart, in black and white;
+    // page 3 is not printed, as the Pages row says.
+    let parts = preset.apply(&settings, 3, &labels).expect("the rule's page is in the document");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].settings.pages, [0]);
+    assert_eq!(parts[0].grayscale, None, "the job's own colour");
+    assert_eq!(parts[1].settings.pages, [1]);
+    assert_eq!(parts[1].grayscale, Some(true));
+}
+
+/// #8554 (e): a preset made in the dialog's Templates rows — a name and a rule that prints some
+/// pages in black and white — is saved, picked as what prints next, and kept with the settings.
+#[test]
+fn a_preset_made_in_the_templates_rows_keeps_its_rule() {
+    use pdfcraft_engine::print::PageRange;
+    let mut h = harness();
+    h.open();
+    h.settle();
+    h.action("preset.new");
+    h.set("preset_name", serde_json::json!("Report"));
+    h.action("preset.rule.add");
+    h.set("rule0.pages", serde_json::json!("2-3"));
+    h.set("rule0.color", serde_json::json!("gray"));
+    h.action("preset.save");
+    h.run_steps(2);
+    let rules = {
+        let d = &h.state().print_draft;
+        assert_eq!(d.preset_draft, None, "saving closes the rows");
+        assert_eq!(d.preset_pick.as_deref(), Some("Report"), "what prints next is what was just saved");
+        let saved = d.preset("Report").expect("the preset is on the list");
+        assert_eq!(saved.rules.len(), 1);
+        assert_eq!(saved.rules[0].pages, Some(PageRange { text: "2-3".into() }));
+        assert_eq!(saved.rules[0].grayscale, Some(true));
+        assert_eq!(saved.paper.as_deref(), Some(d.paper_name().as_str()), "its base is the dialog's paper");
+        saved.rules.clone()
+    };
+    // A start of the app reads it back whole, rules included.
+    let json = saved_json(h.state());
+    let mut app = crate::control::new_app();
+    restore(&mut app, &json);
+    assert_eq!(app.print_draft.presets.len(), 1);
+    assert_eq!(app.print_draft.presets[0].rules, rules);
+    // Remove takes it off the list and stops picking it.
+    h.action("preset.remove");
+    h.run_steps(2);
+    assert!(h.state().print_draft.presets.is_empty());
+    assert_eq!(h.state().print_draft.preset_pick, None);
+}
+
 /// With no document open the top bar's Print button is disabled too, but not for security
 /// reasons: its tooltip must not blame the document's settings (#2669).
 #[test]
@@ -1704,6 +1837,19 @@ fn print_preferences_that_dont_parse_keep_the_defaults() {
     assert_eq!(d.duplex, None);
     let d = open(Some(r#"{"print": {"duplex": "off"}}"#)).print_draft;
     assert_eq!(d.duplex, Some(Duplex::Off));
+    // A preset list that isn't JSON, or holds entries this build can't read, leaves the list as
+    // it was: nothing is guessed at from a half-read preset.
+    let with = |presets: serde_json::Value| serde_json::json!({ "print": { "print_presets": presets } }).to_string();
+    let d = open(Some(&*with(serde_json::Value::String("not json".into())))).print_draft;
+    assert!(d.presets.is_empty());
+    let bad = serde_json::json!([{ "name": "x", "size": { "mode": "nonsense" } }, { "name": "" }]).to_string();
+    let d = open(Some(&*with(serde_json::Value::String(bad)))).print_draft;
+    assert!(d.presets.is_empty(), "both entries are unreadable");
+    let good = serde_json::json!([{ "name": "A4 mono", "grayscale": true }]).to_string();
+    let d = open(Some(&*with(serde_json::Value::String(good)))).print_draft;
+    assert_eq!(d.presets.len(), 1);
+    assert_eq!(d.presets[0].name, "A4 mono");
+    assert_eq!(d.presets[0].grayscale, Some(true));
 }
 
 /// #2001: each printer keeps the paper, sizing and two-sided choice it last printed with, across

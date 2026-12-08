@@ -13,7 +13,7 @@ use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
-use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
+use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PresetDraft, PrintDraft, RuleDraft, Which};
 use crate::print_paper::CustomPaper;
 use crate::units::Unit;
 
@@ -61,6 +61,39 @@ fn value_of<T: Copy>(table: &[(T, &'static str)], id: &str) -> Option<T> {
 /// The sizing tab a `handling.<id>` action names.
 pub(super) fn handling_from_id(id: &str) -> Option<Handling> {
     value_of(&HANDLING, id)
+}
+
+/// The preset draft with the rows the person edited: the name, and each rule's range and picks.
+fn edited_preset(mut pd: PresetDraft, f: &DialogFields, edited: &[String]) -> PresetDraft {
+    let on = |key: &str| edited.iter().any(|e| e == key);
+    if on("preset_name")
+        && let Some(name) = f.text("preset_name")
+    {
+        pd.name = name.to_owned();
+    }
+    for (i, rule) in pd.rules.iter_mut().enumerate() {
+        let id = |key: &str| format!("rule{i}.{key}");
+        let slots: [(&str, &mut String); 5] = [
+            ("pages", &mut rule.pages),
+            ("paper", &mut rule.paper),
+            ("orientation", &mut rule.orientation),
+            ("size", &mut rule.size),
+            ("color", &mut rule.color),
+        ];
+        for (key, slot) in slots {
+            if on(&id(key))
+                && let Some(v) = f.text(&id(key))
+            {
+                *slot = v.to_owned();
+            }
+        }
+        if on(&id("scale"))
+            && let Some(v) = f.number(&id("scale")).filter(|n| n.is_finite())
+        {
+            rule.scale = v.clamp(CUSTOM_SCALE.0, CUSTOM_SCALE.1);
+        }
+    }
+    pd
 }
 
 fn lbl(text: impl AsRef<str>) -> Label {
@@ -166,6 +199,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
         sections.push(section);
     }
     sections.push(pages_section(d, sizes.len(), units, has_area));
+    sections.push(templates_section(d, sizes));
     sections.push(sizing_section(d));
     sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
     sections.push(advanced_section(d));
@@ -339,6 +373,116 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
     )
 }
 
+/// The Templates rows (#8554 (e)): the saved presets, the one picked, and the one being saved or
+/// changed with its rules — a page range with a paper, an orientation, a sizing mode and colour.
+pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSection {
+    const BASE: &str = "base";
+    let mut names: Vec<(String, Label)> = vec![(BASE.into(), lbl(tl!("This job's settings")))];
+    names.extend(d.presets.iter().map(|p| (p.name.clone(), lbl(&p.name))));
+    let picked = d.preset_pick.clone().unwrap_or_else(|| BASE.into());
+    // The preset on the list whose rules the rows below show.
+    let shown = d.preset_draft.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+    let mut params = vec![
+        choice("preset", row_label(tl!("Preset:")), names, &picked),
+        button_row(
+            "preset_actions",
+            Label::default(),
+            vec![
+                ("preset.use", lbl(tl!("Apply")), picked != BASE, Some(lbl(tl!("Take this preset's paper, sizing and colour")))),
+                ("preset.remove", lbl(tl!("Remove")), picked != BASE, Some(lbl(tl!("Take this preset off the list")))),
+                ("preset.export", lbl(tl!("Export…")), picked != BASE, Some(lbl(tl!("Write this preset to a file to use it elsewhere")))),
+                ("preset.import", lbl(tl!("Import…")), true, Some(lbl(tl!("Read a preset file saved on another computer")))),
+                ("preset.new", lbl(tl!("Save as preset…")), true, Some(lbl(tl!("Save this dialog's choices and rules under a name")))),
+            ],
+        ),
+    ];
+    if let Some(pd) = &d.preset_draft {
+        params.push(Param::new("preset_name", row_label(tl!("Name:")), ParamKind::text(pd.name.clone())).hint(lbl(tl!("Quarterly report"))));
+        params.push(note("note.preset_base", tl!("The preset's base is this dialog's Paper, sizing, orientation, Two-sided and Comments & Forms.")));
+        if d.presets.iter().any(|p| p.name == shown) {
+            let keeps = tl!("Saving keeps the name \"{shown}\" and replaces the preset.");
+            params.push(note("note.preset_changed", crate::i18n::fmt(keeps, &[("shown", &shown)])));
+        }
+        if !pd.rules.is_empty() {
+            params.push(Param::section(tl!("Pages printed differently")));
+        }
+        for (i, rule) in pd.rules.iter().enumerate() {
+            let id = |key: &str| format!("rule{i}.{key}");
+            params.push(Param::new(id("pages"), row_label(tl!("Pages:")), ParamKind::text(rule.pages.clone())).hint(lbl(tl!("2-3"))));
+            let mut papers: Vec<(String, Label)> = vec![(BASE.into(), lbl(tl!("As the preset")))];
+            papers.extend(d.papers.iter().map(|(name, _)| (name.clone(), lbl(tl!(name)))));
+            papers.extend(d.custom_papers.iter().map(|p| (p.name.clone(), lbl(&p.name))));
+            params.push(choice(&id("paper"), row_label(tl!("Paper:")), papers, &rule.paper));
+            let orientations = [
+                (BASE.to_owned(), lbl(tl!("As the preset"))),
+                ("auto".to_owned(), lbl(tl!("Auto"))),
+                ("portrait".to_owned(), lbl(tl!("Portrait"))),
+                ("landscape".to_owned(), lbl(tl!("Landscape"))),
+            ];
+            params.push(choice(&id("orientation"), row_label(tl!("Orientation:")), orientations.to_vec(), &rule.orientation));
+            let sizings = [
+                (BASE.to_owned(), lbl(tl!("As the preset"))),
+                ("fit".to_owned(), lbl(tl!("Fit"))),
+                ("actual".to_owned(), lbl(tl!("Actual size"))),
+                ("shrink".to_owned(), lbl(tl!("Shrink oversized pages"))),
+                ("custom".to_owned(), lbl(tl!("Custom scale"))),
+            ];
+            params.push(choice(&id("size"), row_label(tl!("Size:")), sizings.to_vec(), &rule.size));
+            let scale = number(&id("scale"), row_label(tl!("Scale:")), CUSTOM_SCALE, rule.scale, 1.0, 0, UnitKind::Percent);
+            params.push(scale.enabled_when(id("size"), "custom"));
+            let colors = [
+                (BASE.to_owned(), lbl(tl!("As the preset"))),
+                ("color".to_owned(), lbl(tl!("Colour"))),
+                ("gray".to_owned(), lbl(tl!("Black and white"))),
+            ];
+            params.push(choice(&id("color"), row_label(tl!("Colour:")), colors.to_vec(), &rule.color));
+        }
+        params.push(button_row(
+            "preset_rules",
+            Label::default(),
+            vec![
+                ("preset.rule.add", lbl(tl!("Add a rule")), true, Some(lbl(tl!("Print some pages at another paper, size or colour")))),
+                ("preset.rule.remove", lbl(tl!("Remove the last rule")), !pd.rules.is_empty(), None),
+            ],
+        ));
+        // What the preset would print, read the way printing reads it: a range the document has
+        // no page for is said here, before saving, and Save is off until it reads. A rule's page
+        // that no page of the document has is left to this check rather than to the printer.
+        let rules: Vec<print::PresetRule> = pd.rules.iter().filter_map(RuleDraft::to_rule).collect();
+        let preset = d.preset_from_dialog(&pd.name, rules);
+        let labels: Vec<String> = (1..=sizes.len()).map(|i| i.to_string()).collect();
+        let whole = print::Settings { pages: (0..sizes.len()).collect(), ..print::Settings::default() };
+        let reading = preset.apply_with_papers(&whole, sizes.len(), &labels, &d.papers_by_name());
+        match &reading {
+            Ok(parts) => {
+                let jobs = parts.len().to_string();
+                params.push(note(
+                    "note.preset.jobs",
+                    if parts.len() > 1 {
+                        crate::i18n::fmt(tl!("This preset prints in {jobs} jobs, one after the other."), &[("jobs", &jobs)])
+                    } else {
+                        tl!("This preset prints in one job.").to_string()
+                    },
+                ));
+            }
+            Err(e) => params.push(note("note.preset.error", crate::i18n::fmt(tl!("This preset can't be printed: {e}"), &[("e", &e.to_string())]))),
+        }
+        // Named, and a rule range the document reads: Save waits for both.
+        let named = !pd.name.trim().is_empty() && pd.name.chars().count() <= print::MAX_PRESET_NAME;
+        params.push(button_row(
+            "preset_save",
+            Label::default(),
+            vec![
+                ("preset.save", lbl(tl!("Save")), named && reading.is_ok(), None),
+                ("preset.cancel", lbl(tl!("Cancel")), true, None),
+            ],
+        ));
+    }
+    // Never folded: the name and rule rows a preset is edited with are added below the buttons,
+    // and Save/Cancel close them again.
+    PrintSection::new(lbl(tl!("Templates")), params)
+}
+
 fn sizing_section(d: &PrintDraft) -> PrintSection {
     let on = |tab: &'static str| move |p: Param| p.visible_when("handling", tab);
     let (size, poster, multiple, booklet, label) = (on("size"), on("poster"), on("multiple"), on("booklet"), on("label"));
@@ -439,6 +583,21 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
     .folded(d.as_image)
 }
 
+/// The Templates rows' values, read into the preset draft being edited (#8554 (e)).
+fn preset_fields(d: &PrintDraft, f: &mut DialogFields) {
+    let Some(pd) = &d.preset_draft else { return };
+    f.set("preset_name", pd.name.clone());
+    for (i, rule) in pd.rules.iter().enumerate() {
+        let id = |key: &str| format!("rule{i}.{key}");
+        f.set(&id("pages"), rule.pages.clone());
+        f.set(&id("paper"), rule.paper.clone());
+        f.set(&id("orientation"), rule.orientation.clone());
+        f.set(&id("size"), rule.size.clone());
+        f.set(&id("scale"), rule.scale);
+        f.set(&id("color"), rule.color.clone());
+    }
+}
+
 /// The values of every row the draft decides.
 pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     let mut f = DialogFields::new();
@@ -468,6 +627,8 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
+    f.set("preset", d.preset_pick.clone().unwrap_or_else(|| "base".into()));
+    preset_fields(d, &mut f);
     if let Some((name, width, height)) = &d.custom_new {
         let typed = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
         f.set("custom_name", name.clone());
@@ -487,6 +648,29 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
 /// older values.
 #[allow(clippy::cognitive_complexity)]
 pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[String]) {
+    if let Some(pd) = d.preset_draft.take() {
+        d.preset_draft = Some(edited_preset(pd, f, edited));
+    }
+    // The Templates row: picking a preset opens its rules for reading and changing; going back to
+    // the job's own settings closes them.
+    if edited.iter().any(|e| e == "preset")
+        && let Some(picked) = f.text("preset")
+    {
+        let picked = picked.to_owned();
+        d.preset_pick = (picked != "base").then_some(picked);
+        // Read out first: applying a preset changes the draft the lookup borrowed.
+        let chosen = d.preset_pick.as_deref().and_then(|n| d.preset(n)).cloned();
+        match chosen {
+            Some(preset) => {
+                let rules = preset.rules.iter().map(RuleDraft::from_rule).collect();
+                // Picking a preset changes what printing does with it (its rules split the print),
+                // so its base groups become the dialog's too, as Apply does after edits.
+                d.preset_draft = Some(PresetDraft { original: Some(preset.name.clone()), name: preset.name.clone(), rules });
+                d.apply_preset(&preset);
+            }
+            None => d.preset_draft = None,
+        }
+    }
     let on = |key: &str| edited.iter().any(|e| e == key);
     let text = |key: &str| f.text(key);
     let num = |key: &str| f.number(key).filter(|n| n.is_finite());

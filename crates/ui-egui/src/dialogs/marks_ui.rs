@@ -156,6 +156,115 @@ fn pages_phrase(pages: &[usize], one: &str, many: &str) -> String {
     crate::i18n::fmt(template, &[("pages", &parts.join(", "))])
 }
 
+/// The Header and Footer dialog's choices as the settings file keeps them (#8554): every value of
+/// [`HeaderFooter`] except the pages it goes on, which each job decides. Serialized by hand as a
+/// small JSON object with names where the engine uses enums, so a saved preference reads like the
+/// dialog and a value this build can't read leaves the whole entry alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeaderFooterRemembered {
+    pub text: [String; 6],
+    /// The face's name: `helvetica`, `times` or `courier`.
+    pub font: String,
+    pub font_size: f64,
+    pub color: [f64; 3],
+    pub underline: bool,
+    /// Top, bottom, left, right, in points.
+    pub margins: [f64; 4],
+    pub start_number: u32,
+    pub shrink: bool,
+}
+
+impl HeaderFooterRemembered {
+    /// The remembered form of `hf`.
+    pub fn of(hf: &HeaderFooter) -> Self {
+        let font = match hf.font {
+            FontFamily::Helvetica => "helvetica",
+            FontFamily::Times => "times",
+            FontFamily::Courier => "courier",
+        };
+        HeaderFooterRemembered {
+            text: hf.text.clone(),
+            font: font.to_owned(),
+            font_size: hf.font_size,
+            color: hf.color,
+            underline: hf.underline,
+            margins: hf.margins,
+            start_number: hf.start_number,
+            shrink: hf.shrink,
+        }
+    }
+
+    /// The dialog's settings again. The text boxes kept are the six the dialog has, and a number
+    /// out of the dialog's ranges (a small size, a negative margin, a huge start number) is left
+    /// at the dialog's own value rather than restored.
+    pub fn into_header_footer(&self) -> HeaderFooter {
+        let mut hf = HeaderFooter::default();
+        for (slot, text) in hf.text.iter_mut().zip(&self.text) {
+            *text = text.clone();
+        }
+        hf.font = match self.font.as_str() {
+            "times" => FontFamily::Times,
+            "courier" => FontFamily::Courier,
+            _ => FontFamily::Helvetica,
+        };
+        if self.font_size.is_finite() && (4.0..=144.0).contains(&self.font_size) {
+            hf.font_size = self.font_size;
+        }
+        if self.color.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)) {
+            hf.color = self.color;
+        }
+        hf.underline = self.underline;
+        if self.margins.iter().all(|m| m.is_finite() && (0.0..=720.0).contains(m)) {
+            hf.margins = self.margins;
+        }
+        if self.start_number >= 1 {
+            hf.start_number = self.start_number;
+        }
+        hf.shrink = self.shrink;
+        hf
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "text": self.text,
+            "font": self.font,
+            "font_size": self.font_size,
+            "color": self.color,
+            "underline": self.underline,
+            "margins": self.margins,
+            "start_number": self.start_number,
+            "shrink": self.shrink,
+        })
+    }
+
+    /// The remembered choices read back; `None` when the value isn't one this build understands,
+    /// so a half-read entry leaves the dialog at its defaults.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let text: [String; 6] = v.get("text")?.as_array().and_then(|a| {
+            let items: Vec<String> = a.iter().map(|t| t.as_str().map(str::to_owned)).collect::<Option<_>>()?;
+            <[String; 6]>::try_from(items).ok()
+        })?;
+        let margins: [f64; 4] = v.get("margins")?.as_array().and_then(|a| {
+            let items: Vec<f64> = a.iter().map(serde_json::Value::as_f64).collect::<Option<_>>()?;
+            <[f64; 4]>::try_from(items).ok()
+        })?;
+        let color: [f64; 3] = v.get("color")?.as_array().and_then(|a| {
+            let items: Vec<f64> = a.iter().map(serde_json::Value::as_f64).collect::<Option<_>>()?;
+            <[f64; 3]>::try_from(items).ok()
+        })?;
+        Some(HeaderFooterRemembered {
+            text,
+            font: v.get("font")?.as_str()?.to_owned(),
+            font_size: v.get("font_size")?.as_f64()?,
+            color,
+            underline: v.get("underline")?.as_bool()?,
+            margins,
+            start_number: u32::try_from(v.get("start_number")?.as_u64()?).ok()?,
+            shrink: v.get("shrink")?.as_bool()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarksDraft {
     pub hf: HeaderFooter,
@@ -1559,6 +1668,48 @@ mod tests {
         let mut d = MarksDraft { replace: true, ..MarksDraft::default() };
         d.update_choices(Some(UpdateChoices { doc: DocId(1), found, older_pages, newest }));
         d
+    }
+
+    /// #8554: the dialog's choices go to the settings file and come back the same; a value this
+    /// build can't read leaves the dialog at its defaults rather than half filled.
+    #[test]
+    fn the_remembered_header_and_footer_survives_a_round_trip() {
+        let hf = HeaderFooter {
+            text: ["L".into(), "Quarterly".into(), "R".into(), "".into(), "<<1>>".into(), "".into()],
+            font: pdfcraft_engine::FontFamily::Courier,
+            font_size: 11.0,
+            color: [0.2, 0.4, 0.6],
+            underline: true,
+            margins: [36.0, 36.0, 72.0, 72.0],
+            start_number: 3,
+            shrink: true,
+        };
+        let kept = HeaderFooterRemembered::of(&hf);
+        assert_eq!(kept.font, "courier");
+        let back = HeaderFooterRemembered::from_json(&kept.to_json()).expect("its own JSON reads back");
+        assert_eq!(back, kept);
+        assert_eq!(back.into_header_footer(), hf);
+        // Out-of-range numbers are left at the dialog's own values, never refused whole.
+        let mut wild = kept.clone();
+        wild.font_size = 0.5;
+        wild.margins = [-10.0, 0.0, 0.0, 0.0];
+        wild.color = [1.5, 0.0, 0.0];
+        wild.start_number = 0;
+        wild.font = "comic".into();
+        let read = wild.into_header_footer();
+        let default = HeaderFooter::default();
+        let kept_defaults = (default.font_size, default.margins, default.color, default.start_number);
+        assert_eq!((read.font_size, read.margins, read.color, read.start_number), kept_defaults);
+        assert_eq!(read.font, pdfcraft_engine::FontFamily::Helvetica, "an unknown face is Helvetica");
+        assert_eq!(read.text, hf.text, "the text is kept whatever the numbers say");
+        // A value missing a field, or with the wrong number of them, is not read at all.
+        let mut short = kept.to_json();
+        short.as_object_mut().unwrap().remove("margins");
+        assert_eq!(HeaderFooterRemembered::from_json(&short), None);
+        let mut wrong = kept.to_json();
+        wrong["text"] = serde_json::json!(["a", "b"]);
+        assert_eq!(HeaderFooterRemembered::from_json(&wrong), None);
+        assert_eq!(HeaderFooterRemembered::from_json(&serde_json::json!("text")), None);
     }
 
     #[test]

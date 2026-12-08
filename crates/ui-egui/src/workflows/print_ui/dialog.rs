@@ -1,5 +1,7 @@
 //! Opening the Print dialog and running it each pass: the draft is the model, `HostedPrint` is the dialog over it.
 
+#[cfg(target_arch = "wasm32")]
+use craft::host::WriteIntent;
 use craft::print::ui::{Destination, DriverControls, Duplex as UiDuplex, HostedPrint, PrintLayout, Settings, State};
 use craft_ui::patterns::form_dialogs::PagerStep;
 use craft_ui::primitives::{ThumbnailOptions, Thumbnails};
@@ -112,14 +114,28 @@ impl PdfCraftApp {
             which,
             area: None,
             custom_new: None,
+            // A preset being made or changed is that opening's: the next one starts with the list
+            // as it was left and no half-typed rows, while the picked preset (how this computer
+            // prints) carries on.
+            preset_draft: None,
             ..keep
         };
+        // A preset no longer on the list (one removed, or a settings file that lost it) is not
+        // picked: the row would name nothing and printing would quietly ignore it.
+        if self.print_draft.preset_pick.as_deref().is_some_and(|n| self.print_draft.preset(n).is_none()) {
+            self.print_draft.preset_pick = None;
+        }
         if changed {
             self.print_draft.apply_setup();
         } else {
             // The pages' order is the printer's (it stacks them face up or down), so it comes
             // back with the printer even when the other choices are this session's.
             self.print_draft.apply_setup_reverse();
+        }
+        // A picked preset is how this computer prints that kind of job, so its base is what the
+        // dialog opens with, as Apply laid it over the printer's own remembered choices before.
+        if let Some(preset) = self.print_draft.preset_pick.as_deref().and_then(|n| self.print_draft.preset(n)).cloned() {
+            self.print_draft.apply_preset(&preset);
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
@@ -344,6 +360,14 @@ impl PdfCraftApp {
             return;
         }
 
+        // Use, Export… and Import… need the whole app (the notice, the file pickers), so they run
+        // before the draft is borrowed.
+        match action {
+            "preset.use" => return self.use_preset(),
+            "preset.export" => return self.export_preset(),
+            "preset.import" => return self.import_preset(),
+            _ => {}
+        }
         let d = &mut self.print_draft;
         match action {
             "custom" => {
@@ -377,8 +401,148 @@ impl PdfCraftApp {
             }
             "driver.done" => d.show_driver_options = false,
             "driver.reset" => d.driver_choices.clear(),
+            // Templates (#8554 (e)): the preset being edited starts as the chosen one (or as this
+            // dialog's choices), and Save/Remove/Use/Export/Import act on it.
+            // New starts from the preset picked (its name and rules, to change and save back), or
+            // from nothing when the row says "this job's settings".
+            "preset.new" => {
+                // Cloned out first: the draft is written while the preset list is read.
+                let drafted = d.preset_pick.as_deref().and_then(|n| d.preset(n)).map(|p| super::draft::PresetDraft {
+                    original: Some(p.name.clone()),
+                    name: p.name.clone(),
+                    rules: p.rules.iter().map(super::draft::RuleDraft::from_rule).collect(),
+                });
+                d.preset_draft = Some(drafted.unwrap_or_default());
+            }
+            "preset.rule.add" => {
+                let pd = d.preset_draft.get_or_insert_with(Default::default);
+                pd.rules.push(super::draft::RuleDraft {
+                    pages: String::new(),
+                    paper: "base".into(),
+                    orientation: "base".into(),
+                    size: "base".into(),
+                    scale: 100.0,
+                    color: "base".into(),
+                });
+            }
+            "preset.rule.remove" => {
+                if let Some(pd) = d.preset_draft.as_mut() {
+                    pd.rules.pop();
+                }
+            }
+            "preset.save" => {
+                if let Some(pd) = d.preset_draft.take() {
+                    let rules: Vec<print::PresetRule> = pd.rules.iter().filter_map(super::draft::RuleDraft::to_rule).collect();
+                    // Saving under a name replaces the preset of that name; a new name typed over
+                    // the preset being changed renames it, so the old entry goes once the new one
+                    // is kept.
+                    let kept = d.save_preset(&pd.name, rules);
+                    if let (Some(old), Some(name)) = (pd.original.as_deref(), kept.as_deref())
+                        && old != name
+                    {
+                        d.remove_preset(old);
+                    }
+                    // Saving a preset picks it: what prints next is what was just saved.
+                    if let Some(preset) = kept.and_then(|name| d.preset(&name).cloned()) {
+                        d.apply_preset(&preset);
+                    }
+                }
+            }
+            "preset.cancel" => d.preset_draft = None,
+            "preset.remove" => {
+                if let Some(name) = d.preset_pick.clone() {
+                    d.remove_preset(&name);
+                    d.preset_pick = None;
+                    if d.preset_draft.as_ref().and_then(|p| p.original.as_deref()) == Some(name.as_str()) {
+                        d.preset_draft = None;
+                    }
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Use the preset chosen in the Templates row (#8554 (e)): its base groups become the
+    /// dialog's. Its rules take their pages out of whatever the Pages row prints and print them
+    /// apart; the Pages row itself stays the job's.
+    fn use_preset(&mut self) {
+        let Some(name) = self.print_draft.preset_pick.clone() else { return };
+        let Some(preset) = self.print_draft.preset(&name).cloned() else { return };
+        self.print_draft.apply_preset(&preset);
+        self.notify_fmt("Preset \"{name}\" applied", &[("name", &name)]);
+    }
+
+    /// Write the preset chosen in the Templates row to a file (`.pdfcraft-print.json`), so it can
+    /// be used on another computer. The desktop asks where; the browser downloads it, its file
+    /// service turning a save under a plain name into one.
+    fn export_preset(&mut self) {
+        let Some(name) = self.print_draft.preset_pick.clone() else { return };
+        let Some(preset) = self.print_draft.preset(&name).cloned() else { return };
+        let bytes = match serde_json::to_vec_pretty(&print::preset::to_json(&[preset])) {
+            Ok(bytes) => bytes,
+            Err(e) => return self.notify_error(e),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let request = craft::host::PickRequest::save("print-preset")
+                .title(tl!("Export a print preset").to_string())
+                .file_name(format!("{name}.pdfcraft-print.json"))
+                .filter("Print preset", &["json"]);
+            self.pick_first(request, None, move |app, _, mut path| {
+                if path.extension().is_none() {
+                    path.set_extension("json");
+                }
+                match craft::atomic::atomic_write(&path, &bytes) {
+                    Ok(()) => app.notify_fmt("Preset written to {path}", &[("path", &path.display().to_string())]),
+                    Err(e) => app.notify_fmt("Couldn't write {path}: {e}", &[("path", &path.display().to_string()), ("e", &e.to_string())]),
+                }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let file = format!("{name}.pdfcraft-print.json");
+        #[cfg(target_arch = "wasm32")]
+        match self.host.files().write(std::path::Path::new(&file), &bytes, WriteIntent::SaveAs) {
+            Ok(_) => self.notify_fmt("Preset \"{name}\" downloaded", &[("name", &file)]),
+            Err(e) => self.notify_fmt("Couldn't download {name}: {e}", &[("name", &file), ("e", &e.to_string())]),
+        }
+    }
+
+    /// Read a preset file into the list, under the name it carries (or a numbered one when that
+    /// name is taken), so importing the same file twice never loses a preset.
+    fn import_preset(&mut self) {
+        let request = craft::host::PickRequest::open("print-preset")
+            .title(tl!("Import a print preset").to_string())
+            .filter("Print preset", &["json"]);
+        self.pick_file(request, None, move |app, _, picked| {
+            // The file is read through the host's service as every pick is: from where it lies on
+            // the desktop, or what the browser handed over.
+            let (name, bytes) = match app.read_picked(picked).map(|files| files.into_iter().next()) {
+                Ok(Some(file)) => file,
+                Ok(None) => return,
+                Err((name, e)) => return app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            };
+            let read = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string());
+            let read = read.and_then(|v| print::preset::from_json(&v).ok_or_else(|| "the file holds no print preset".to_string()));
+            match read {
+                Ok(mut presets) => {
+                    let Some(mut preset) = presets.pop() else { return };
+                    // A name already on the list takes a number, so importing a file twice never
+                    // loses a preset.
+                    let bare = preset.name.clone();
+                    let mut n = 2;
+                    while app.print_draft.presets.iter().any(|p| p.name == preset.name) {
+                        preset.name = format!("{bare} ({n})");
+                        n += 1;
+                    }
+                    let name = preset.name.clone();
+                    app.print_draft.presets.insert(0, preset);
+                    app.print_draft.presets.truncate(print::MAX_PRESETS);
+                    app.print_draft.preset_pick = Some(name.clone());
+                    app.notify_fmt("Preset \"{name}\" imported", &[("name", &name)]);
+                }
+                Err(e) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
+        });
     }
 
     /// Page Setup…: the driver's paper and orientation dialog, owned by the main window.

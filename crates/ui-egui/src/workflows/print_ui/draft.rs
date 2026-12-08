@@ -113,6 +113,15 @@ pub struct PrintDraft {
     /// The paper, sizing and two-sided choice each printer was last printed with, the printer
     /// printed to last first; kept across restarts (#2001).
     pub setups: Vec<(String, PrinterSetup)>,
+    /// The saved print presets, in the order they are listed (#8554 (e)): a base of this
+    /// dialog's choices and rules that print some pages apart. Kept with the settings, so the
+    /// next run of the same batch prints the same way.
+    pub presets: Vec<print::Preset>,
+    /// The preset being edited in the Templates rows (`None` while none is), its name as typed
+    /// and the rule rows: page range, paper, orientation, sizing and black and white.
+    pub preset_draft: Option<PresetDraft>,
+    /// The preset the Templates row has picked (`None`: this job's own settings).
+    pub preset_pick: Option<String>,
 }
 
 impl Default for PrintDraft {
@@ -170,6 +179,85 @@ impl Default for PrintDraft {
             papers_loading: None,
             two_sided: Default::default(),
             setups: Vec::new(),
+            presets: Vec::new(),
+            preset_draft: None,
+            preset_pick: None,
+        }
+    }
+}
+
+/// What the Templates rows edit: the preset's name, the base it starts from, and its rules.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PresetDraft {
+    /// The preset being changed, when it exists already; a new one has no name yet.
+    pub original: Option<String>,
+    pub name: String,
+    pub rules: Vec<RuleDraft>,
+}
+
+/// One rule being edited: the page range as typed and the settings that set it apart, each
+/// `None` while it leaves the preset's base.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleDraft {
+    pub pages: String,
+    /// `"base"`, or a paper's name.
+    pub paper: String,
+    /// `"base"`, `auto`, `portrait` or `landscape`.
+    pub orientation: String,
+    /// `"base"`, or `fit`, `actual`, `shrink`, `custom`.
+    pub size: String,
+    /// The percent a `custom` sizing prints at.
+    pub scale: f64,
+    /// `"base"`, `color` or `gray`.
+    pub color: String,
+}
+
+impl RuleDraft {
+    /// The rule as a preset keeps it; an empty range with nothing set is `None` (nothing to save).
+    pub fn to_rule(&self) -> Option<print::PresetRule> {
+        let pick = |v: &str| (v != "base" && !v.is_empty()).then(|| v.to_owned());
+        let rule = print::PresetRule {
+            pages: (!self.pages.trim().is_empty()).then(|| print::PageRange { text: self.pages.trim().to_owned() }),
+            paper: pick(&self.paper),
+            orientation: match self.orientation.as_str() {
+                "auto" => Some(print::Orientation::Auto),
+                "portrait" => Some(print::Orientation::Portrait),
+                "landscape" => Some(print::Orientation::Landscape),
+                _ => None,
+            },
+            size: match self.size.as_str() {
+                "fit" => Some(print::SaveSize::Fit),
+                "actual" => Some(print::SaveSize::Actual),
+                "shrink" => Some(print::SaveSize::Shrink),
+                "custom" => Some(print::SaveSize::Custom(self.scale)),
+                _ => None,
+            },
+            grayscale: match self.color.as_str() {
+                "gray" => Some(true),
+                "color" => Some(false),
+                _ => None,
+            },
+            as_image: None,
+        };
+        (!rule.is_empty()).then_some(rule)
+    }
+
+    /// [`RuleDraft::to_rule`] read back, for editing a saved rule.
+    pub fn from_rule(rule: &print::PresetRule) -> Self {
+        RuleDraft {
+            pages: rule.pages.as_ref().map(|p| p.text.clone()).unwrap_or_default(),
+            paper: rule.paper.clone().unwrap_or_else(|| "base".into()),
+            orientation: rule.orientation.map_or_else(|| "base".into(), print::names::orientation).to_owned(),
+            size: rule.size.map_or_else(|| "base".into(), |s| print::names::size_mode(s.to_mode())).to_owned(),
+            scale: match rule.size {
+                Some(print::SaveSize::Custom(p)) => p,
+                _ => 100.0,
+            },
+            color: match rule.grayscale {
+                Some(true) => "gray".into(),
+                Some(false) => "color".into(),
+                None => "base".into(),
+            },
         }
     }
 }
@@ -517,6 +605,155 @@ impl PrintDraft {
         })
     }
 
+    /// The preset `name` described from this dialog's choices: its base groups are the ones the
+    /// dialog shows, so saving a preset saves what printing now would print; copies and the
+    /// pages to print are the job's and are not part of it.
+    pub fn preset_from_dialog(&self, name: &str, rules: Vec<print::PresetRule>) -> print::Preset {
+        print::Preset {
+            name: name.trim().to_owned(),
+            paper: Some(self.paper_name().to_owned()),
+            orientation: Some(self.orientation),
+            size: Some(print::SaveSize::from_mode(self.size)),
+            layout: print::SaveLayout::from_layout(&self.chosen_layout()),
+            duplex: Some(self.duplex),
+            grayscale: Some(self.grayscale),
+            collate: Some(self.collate),
+            content: Some(self.content),
+            reverse: Some(self.reverse),
+            rules,
+        }
+    }
+
+    /// The layout the handling tab describes, as [`PrintDraft::settings`] builds it.
+    fn chosen_layout(&self) -> print::Layout {
+        match self.handling {
+            Handling::Size => print::Layout::Size(self.size),
+            Handling::Multiple => {
+                let grid = if self.custom_grid { print::Layout::grid(self.cols, self.rows) } else { print::Layout::multiple(self.per_sheet) };
+                match grid {
+                    Some(print::Layout::Multiple { cols, rows, per_sheet, custom, .. }) => print::Layout::Multiple {
+                        cols,
+                        rows,
+                        per_sheet,
+                        order: self.order,
+                        border: self.border,
+                        auto_rotate: self.auto_rotate,
+                        custom,
+                    },
+                    // The settings row refuses a grid it can't lay out; a preset of it saves the count.
+                    _ => print::Layout::multiple(self.per_sheet).unwrap_or(print::Layout::Size(self.size)),
+                }
+            }
+            Handling::Booklet => print::Layout::Booklet { subset: self.booklet_subset, binding: self.binding, creep: self.creep },
+            Handling::Poster => print::Layout::Poster { scale: self.poster_scale, overlap: self.overlap, cut_marks: self.cut_marks },
+            Handling::Label => print::Layout::Label { flip: self.label_flip },
+        }
+    }
+
+    /// Save the preset described by `name` and `rules` (replacing one of that name) and answer its
+    /// name; `None` when it has no name or nothing to say.
+    pub fn save_preset(&mut self, name: &str, rules: Vec<print::PresetRule>) -> Option<String> {
+        let preset = self.preset_from_dialog(name, rules);
+        if preset.name.is_empty() || preset.is_empty() {
+            return None;
+        }
+        self.presets.retain(|p| p.name != preset.name);
+        self.presets.insert(0, preset.clone());
+        self.presets.truncate(print::MAX_PRESETS);
+        Some(preset.name)
+    }
+
+    /// Take the preset named `name` off the list.
+    pub fn remove_preset(&mut self, name: &str) {
+        self.presets.retain(|p| p.name != name);
+    }
+
+    /// Lay the preset's base groups over this dialog's choices: what Use does, so a preset's
+    /// paper, sizing, two-sided and Comments & Forms are what printing shows.
+    pub fn apply_preset(&mut self, preset: &print::Preset) {
+        if let Some(name) = preset.paper.as_deref()
+            && let Some(i) = self.paper_index(name)
+        {
+            self.paper = i;
+            self.paper_overridden = true;
+            if i == print::LABEL_PAPER && self.which != Which::Area {
+                self.handling = Handling::Label;
+            } else if self.handling == Handling::Label {
+                self.handling = Handling::Size;
+            }
+        }
+        if let Some(o) = preset.orientation {
+            self.orientation = o;
+        }
+        // The base's sizing and handling: a preset that names a layout prints that layout; one
+        // that names only a size prints a plain page at it.
+        if preset.size.is_some() || preset.layout.is_some() {
+            self.set_handling(Handling::Size);
+        }
+        if let Some(size) = preset.size {
+            self.size = size.to_mode();
+            if let print::SizeMode::Custom(p) = self.size {
+                self.custom_scale = p;
+            }
+        }
+        if let Some(layout) = &preset.layout {
+            self.set_handling(match layout {
+                print::SaveLayout::Multiple { .. } => Handling::Multiple,
+                print::SaveLayout::Booklet { .. } => Handling::Booklet,
+                print::SaveLayout::Poster { .. } => Handling::Poster,
+                print::SaveLayout::Label { .. } => Handling::Label,
+            });
+            match layout {
+                print::SaveLayout::Multiple { cols, rows, per_sheet, order, border, auto_rotate, custom } => {
+                    self.custom_grid = *custom;
+                    self.cols = *cols;
+                    self.rows = *rows;
+                    self.per_sheet = *per_sheet;
+                    self.order = *order;
+                    self.border = *border;
+                    self.auto_rotate = *auto_rotate;
+                }
+                print::SaveLayout::Booklet { subset, binding, creep } => {
+                    self.booklet_subset = *subset;
+                    self.binding = *binding;
+                    self.creep = *creep;
+                }
+                print::SaveLayout::Poster { scale, overlap, cut_marks } => {
+                    self.poster_scale = *scale;
+                    self.overlap = *overlap;
+                    self.cut_marks = *cut_marks;
+                }
+                print::SaveLayout::Label { flip } => self.label_flip = *flip,
+            }
+        }
+        if let Some(g) = preset.grayscale {
+            self.grayscale = g;
+        }
+        if let Some(c) = preset.collate {
+            self.collate = c;
+        }
+        if let Some(content) = preset.content {
+            self.content = content;
+        }
+        if let Some(d) = preset.duplex {
+            self.duplex = d;
+        }
+        if let Some(reverse) = preset.reverse {
+            self.reverse = reverse;
+        }
+        self.preset_pick = Some(preset.name.clone());
+    }
+
+    /// The preset named `name`.
+    pub fn preset(&self, name: &str) -> Option<&print::Preset> {
+        self.presets.iter().find(|p| p.name == name)
+    }
+
+    /// The custom papers as the preset reader looks papers up by name.
+    pub fn papers_by_name(&self) -> Vec<(String, (f64, f64))> {
+        self.custom_papers.iter().map(|p| (p.name.clone(), (p.width, p.height))).collect()
+    }
+
     /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for.
     fn raster(&self) -> Option<print::Raster> {
         self.as_image.then_some(print::Raster { dpi: self.dpi, grayscale: self.grayscale, colour: None })
@@ -550,6 +787,19 @@ impl PrintDraft {
     /// The spooler job for this print: the dialog's copies, two-sided and colour settings, the
     /// driver options changed from the printer's defaults, and the chosen paper.
     pub fn job(&self, title: &str) -> spool::Job {
+        self.job_like(title, self.grayscale, self.raster().as_ref(), self.chosen_duplex())
+    }
+
+    /// A job for one part of a preset's print (#8554 (e)): the part's own colour and pictures
+    /// decide grey, everything else follows the job's choices. `grayscale` is the part's, or the
+    /// dialog's when the part leaves colour to it.
+    pub fn job_for(&self, title: &str, grayscale: Option<bool>, raster: Option<&print::Raster>) -> spool::Job {
+        let grayscale = grayscale.unwrap_or(self.grayscale);
+        self.job_like(title, grayscale, raster, self.chosen_duplex())
+    }
+
+    /// The job's choices with `grayscale`, the pages' `raster` and `duplex` as the part decided them.
+    fn job_like(&self, title: &str, grayscale: bool, raster: Option<&print::Raster>, duplex: Option<spool::Duplex>) -> spool::Job {
         spool::Job {
             printer: self.printer.clone(),
             copies: self.copies.max(1),
@@ -562,10 +812,10 @@ impl PrintDraft {
             } else if self.handling == Handling::Booklet {
                 print::booklet_job_duplex(self.booklet_subset, self.printer_two_sided())
             } else {
-                self.chosen_duplex()
+                duplex
             },
             scaling: spool::Scaling::Exact,
-            grayscale: print::driver_needs_grayscale(self.grayscale, self.raster().as_ref()),
+            grayscale: print::driver_needs_grayscale(grayscale, raster),
             // Set when the copy sent is made grey (`spooler_copy`, #5806).
             grey_pages: false,
             title: title.to_string(),

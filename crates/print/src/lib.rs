@@ -31,10 +31,12 @@ pub use range::{Subset, position, select_listed, select_pages};
 
 mod error;
 mod imposition;
+pub mod preset;
 mod settings;
 mod sheets;
 
 pub use error::{PrintError, WORDINGS, Words, in_english};
+pub use preset::{MAX_NAME as MAX_PRESET_NAME, MAX_PRESETS, Part, PageRange, Preset, PresetRule, SaveLayout, SaveSize, paper_named};
 #[cfg(test)]
 use imposition::{PAGES_LISTED, appearance, appearance_matrix, decoded_contents, page_form, prints};
 pub use imposition::{impose, keep_printed, sheet_pages};
@@ -115,6 +117,25 @@ pub mod names {
             "actual" => Some(SizeMode::Actual),
             "shrink" => Some(SizeMode::Shrink),
             "custom" => Some(SizeMode::Custom(scale)),
+            _ => None,
+        }
+    }
+
+    /// The page orientation.
+    pub fn orientation(orientation: Orientation) -> &'static str {
+        match orientation {
+            Orientation::Auto => "auto",
+            Orientation::Portrait => "portrait",
+            Orientation::Landscape => "landscape",
+        }
+    }
+
+    /// [`orientation`] read back; `None` for a name it doesn't give.
+    pub fn parse_orientation(name: &str) -> Option<Orientation> {
+        match name {
+            "auto" => Some(Orientation::Auto),
+            "portrait" => Some(Orientation::Portrait),
+            "landscape" => Some(Orientation::Landscape),
             _ => None,
         }
     }
