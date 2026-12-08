@@ -279,8 +279,10 @@ echo     models:         skipped as asked; Scan and OCR will find none.
 rem ---- build ----------------------------------------------------------------------------------
 if /I "%KIND%"=="test" goto build_tests
 call :step "Building"
-echo     a first build compiles a few hundred crates and can take 10-25 minutes. Every 30 seconds
-echo     a line appears with the time so far and the last thing cargo said; all of it is in the log.
+echo     a first build compiles the crates apps\pdfcraft uses and can take 10-25 minutes. Every 30
+echo     seconds a line appears with the time so far and the last thing cargo said; all of it is in
+echo     the log. Nothing is written into the source folders: the result is a program in
+echo     "%TARGETDIR%\%PROFILE%".
 if /I "%KIND%"=="app" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft
 if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-cli
 if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
