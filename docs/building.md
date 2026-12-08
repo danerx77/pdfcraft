@@ -65,8 +65,22 @@ ones with `winget` (Rust through rustup, Visual Studio Build Tools, CMake and Gi
   skipped when they are already in `assets/models`);
 - checks out `craft-fonts` beside the repository on request, for the Japanese interface and
   Japanese text in edited PDFs (optional; the app builds and runs without it);
-- writes a full transcript to `build-log.txt` and shows its last lines when a step fails;
+- writes a full transcript to `build-log.txt`, copies every new line of it to the screen while
+  a step runs, and shows the last of it when a step fails;
 - can build the release app, the CLI, the tests, or just check the prerequisites.
+
+Every step header carries the time it started, so a step that prints nothing for a while can be
+seen to be alive. Each `cargo` command prints its output as it arrives: during a build that is
+one line per crate cargo finishes, and during `build.bat test` it is each test binary's results.
+The log is written by `cargo` itself, and `build.bat` copies its new lines to the screen, so the
+two never disagree.
+
+The OCR model download is the one step that cannot show a percentage: `cargo xtask models` fetches
+through `curl`, which reports no progress when it is not writing to a terminal. `build.bat` runs
+that fetch in the background and lists the growing `assets\models\*.part` files every ten
+seconds instead, then the sizes of the finished files. A minute or two on the same size is a slow
+line, not a hang; after two minutes it says so, and after half an hour with nothing arriving it
+stops waiting and the build carries on without the models.
 
 ```bat
 build.bat                     :: release desktop app (apps\pdfcraft) + OCR models
@@ -177,6 +191,11 @@ Rust: `rustup update stable`.
 
 **`Package libxkbcommon was not found` / `The system library 'gtk+-3.0' required by crate
 'gtk-sys' was not found`** — install the development packages listed above.
+
+**`warning: the models could not be fetched, so the build continues without them`** — the OCR
+models are optional. The build finishes and the app starts, with Scan & OCR turned off. Run
+`cargo xtask models` once the network or the proxy is sorted out; it only downloads what is
+missing.
 
 **`warning: building without craft-fonts: …`** — expected unless you supply a craft-fonts
 checkout; the build succeeds (see [Optional build inputs](#optional-build-inputs)).
