@@ -5,9 +5,9 @@ rem  build.bat - build PdfCraft on Windows, checking the prerequisites first and
 rem
 rem  It checks Rust, Visual Studio's C++ tools, CMake and Git; offers to install what is missing
 rem  with winget; fetches the OCR models; then builds. Every step says what it is doing and how
-rem  long it has been at it, the output of each cargo command scrolls by as it arrives, and a
-rem  failure prints the command, its exit code and the compiler lines that explain it. Everything
-rem  also goes to build-log.txt.
+rem  long it has been at it, and while a long step runs a line every few seconds shows it is still
+rem  going. All cargo output goes to build-log.txt, and a failure prints the command, its exit code
+rem  and the compiler lines that explain it. The window waits for a key at the end.
 rem
 rem  Usage:  build.bat [app|cli|all|test|check] [--debug|--release] [options]
 rem
@@ -28,6 +28,30 @@ rem
 rem  See docs\building.md for the same steps by hand and for what each error means.
 rem ===========================================================================================
 
+rem A window opened by double-clicking closes the moment build.bat ends, taking the reason for a
+rem failure with it. The build therefore runs once more inside `cmd /c`, whose copy holds the
+rem screen at :hold at the end, so this window stays open whatever happened.
+if /I "%~1"=="--in-window" goto run_here
+if /I "%PDFCRAFT_BUILD_WINDOW%"=="1" goto run_here
+set "PDFCRAFT_BUILD_WINDOW=1"
+rem A window opened from build-held.txt in the repository root tells us the copy got to :hold.
+set "HELD=%~dp0build-held.txt"
+del "%HELD%" >nul 2>nul
+rem A path with a space in it needs the pair of quotes: cmd /c "..." takes the whole script line.
+set "SELF=%~f0"
+cmd /c ""%SELF%" --in-window %*"
+if not exist "%HELD%" goto outer_kept
+del "%HELD%" >nul 2>nul
+exit /b 0
+:outer_kept
+echo.
+echo ------------------------------------------------------------------------------
+echo  The build stopped on an error Windows itself reported above, before build.bat
+echo  could say anything. If that line is not clear, build-log.txt has the steps that ran.
+echo ------------------------------------------------------------------------------
+goto hold
+:run_here
+
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "LOG=%ROOT%\build-log.txt"
@@ -44,6 +68,7 @@ set "FETCH_MODELS=1"
 
 :parse
 if "%~1"=="" goto parsed
+if /I "%~1"=="--in-window" goto arg_next
 if /I "%~1"=="--help"        goto usage
 if /I "%~1"=="-h"            goto usage
 if /I "%~1"=="/?"            goto usage
@@ -102,6 +127,8 @@ goto parse
 > "%LOG%" echo PdfCraft build - %DATE% %TIME%
 >> "%LOG%" echo Working folder: %ROOT%
 >> "%LOG%" echo Arguments: %*
+rem The exit code the run ends with, which :hold turns into what the window returns.
+set "EXITCODE=0"
 
 echo.
 echo ==============================================================================
@@ -246,9 +273,8 @@ echo     models:         skipped as asked; Scan and OCR will find none.
 rem ---- build ----------------------------------------------------------------------------------
 if /I "%KIND%"=="test" goto build_tests
 call :step "Building"
-echo     cargo prints a line as each crate it compiles finishes, so the screen keeps moving;
-echo     a first build compiles a few hundred crates and can take 10-25 minutes, a good part
-echo     of it silent while one large crate is built.
+echo     a first build compiles a few hundred crates and can take 10-25 minutes, so a line below
+echo     every few seconds shows it is still going; cargo's own lines go to build-log.txt.
 if /I "%KIND%"=="app" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft
 if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-cli
 if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
@@ -257,7 +283,7 @@ goto built
 :build_tests
 call :step "Building and running the tests"
 echo     the first run compiles the whole workspace and takes a while
-echo     every test binary prints its results as it finishes; the log has all of it.
+echo     the log has the result of every test binary as it finishes.
 call :run_cargo test --workspace --locked --no-fail-fast
 if defined FAILED goto summary
 goto built
@@ -300,198 +326,140 @@ if errorlevel 1 exit /b 0
 echo     ok: the C++ compiler and linker are on PATH
 exit /b 0
 
-rem One cargo command, its output on the screen while it runs and in the log in full.
+rem One cargo command, run in the background so the screen can say it is still going.
 rem
-rem cargo itself writes the log, so the log holds exactly what it printed. The command runs in the
-rem background and what it has added to the log is copied to the screen every few seconds, new
-rem lines only: that is what makes a ten-minute compile show the crates it finishes instead of a
-rem still screen. The lines the screen shows are also kept in a scratch file, and appended to the
-rem log when the command ends, so the log reads in order even though a helper process wrote part
-rem of it.
+rem cargo writes straight into build-log.txt, as it always did, so the log is complete and holds
+rem every line cargo printed, the `!` in a quoted Rust snippet included. While it runs, build.bat
+rem prints a line every five seconds with the elapsed time and the size of the log: that is the
+rem sign of life a still screen cannot give. When it ends, the lines that explain a failure are
+rem printed, so nothing has to be opened to see what went wrong.
 rem
-rem A pipe would have been simpler, but for /f cannot pass a `!` through and cargo's error messages
-rem quote Rust code, where `!` is everywhere.
+rem Why not show cargo's lines as they arrive? Every way of doing that in a batch file costs
+rem something: a pipe cannot carry `!` through for /f, a second copy of the log can feed itself,
+rem and `tee` is not a Windows program. A build that never loses its output beats one that shows
+rem every line but sometimes goes quiet, so the log is the record and the heartbeat is the sign.
 :run_cargo
 echo.
-for /f "tokens=1" %%T in ("%TIME%") do set "CARGO_START=%%T"
-echo     ^> cargo %*   (started !CARGO_START!; the log's new lines appear below as they arrive)
+echo     ^> cargo %*   (started %TIME:~0,8%; the log gets every line)
+>> "%LOG%" echo.
+>> "%LOG%" echo ^> cargo %*   (started %TIME:~0,8%)
 set "STATUS=%TEMP%\pdfcraft-cargo-status.txt"
 set "HELPER=%TEMP%\pdfcraft-cargo.cmd"
-rem The lines :show_new_log prints, kept so :settle_log can add them to the log in order. The
-rem command's own heading is the first of them, so the log gets it in the same place.
-set "MSGLOG=%TEMP%\pdfcraft-cargo-shown.txt"
-del "%MSGLOG%" >nul 2>nul
-> "%MSGLOG%" echo.
->> "%MSGLOG%" echo ^> cargo %*   (started !CARGO_START!)
 del "%STATUS%" >nul 2>nul
-call :log_lines
 > "%HELPER%" echo @echo off
 >> "%HELPER%" echo cargo %* ^>^> "%LOG%" 2^>^&1
 >> "%HELPER%" echo ^> "%STATUS%" echo %%errorlevel%%
 start "" /b cmd /c ""%HELPER%""
-call :stream_log
-call :settle_log
+call :watch_cargo
+set "WATCH=%errorlevel%"
 set "CODE=1"
 if exist "%STATUS%" set /p CODE=<"%STATUS%"
 del "%HELPER%" >nul 2>nul
 del "%STATUS%" >nul 2>nul
+if not "%WATCH%"=="0" echo     note: gave up waiting for cargo after six hours; the log says how far it got.
 if "!CODE!"=="0" goto run_cargo_ok
 set "FAILED=1"
 set "FAILED_STEP=cargo %*"
 echo.
-echo     FAILED: cargo %*
+echo     FAILED: cargo %*  -  exit code !CODE!
 echo     ----------------------------------------------------------------
-if exist "%LOG%" findstr /I /C:"error" /C:"panicked" /C:"could not compile" /C:"custom build command" /C:"CMake Error" /C:"LINK :" /C:"linker" /C:"No space left" "%LOG%" > "%TEMP%\pdfcraft-build-errors.txt"
-if exist "%TEMP%\pdfcraft-build-errors.txt" call :tail "%TEMP%\pdfcraft-build-errors.txt" 40
-if exist "%TEMP%\pdfcraft-build-errors.txt" del "%TEMP%\pdfcraft-build-errors.txt" >nul 2>nul
-echo     ----------------------------------------------------------------
+call :show_errors
 call :hint
 exit /b 1
 :run_cargo_ok
-for /f "tokens=1" %%T in ("%TIME%") do set "CARGO_END=%%T"
-echo     ok: cargo %*   (!CARGO_START! to !CARGO_END!)
->> "%LOG%" echo     ok: cargo %*   (!CARGO_START! to !CARGO_END!)
->> "%LOG%" echo.
+echo     ok: cargo %*   (finished at %TIME:~0,8%)
+>> "%LOG%" echo     ok: cargo %*   (finished at %TIME:~0,8%)
 exit /b 0
 
-rem Show the log lines that are new since the last look, until the background command writes its
-rem exit code to %STATUS%. The wait is five seconds, long enough that a build does not spend its
-rem time copying the log and short enough that the screen moves. A crate that takes minutes to
-rem compile prints nothing in that time, so every six minutes a line says how far the log has come,
-rem and that line is what tells a long compile and a hang apart.
-:stream_log
-set "TW=0"
-set "TW_TOTAL=0"
-:stream_log_wait
-call :show_new_log
-if exist "%STATUS%" goto stream_log_flush
+rem Until the background cargo writes its exit code: a line every five seconds with the elapsed
+rem time and the size of the log, so a quiet stretch is visibly a quiet stretch and not a hang.
+rem 4320 looks are six hours, after which cargo is treated as wedged rather than waited on.
+:watch_cargo
+set "TICKS=0"
+:watch_cargo_loop
+if exist "%STATUS%" exit /b 0
 ping -n 6 127.0.0.1 >nul 2>nul
-set /a TW+=1
-set /a TW_TOTAL+=1
-if !TW! GEQ 60 (set "TW=0" & echo     ... still working, the log now holds !SHOWN! lines)
-rem Four hours with no exit code: cargo is wedged, or the helper never started. Say so and let the
-rem build fail rather than wait for ever. 2880 looks are five seconds each.
-if !TW_TOTAL! GEQ 2880 (echo     ... no result after four hours, so build.bat stops waiting. See the log. & exit /b 1)
-goto stream_log_wait
-:stream_log_flush
-call :show_new_log
-exit /b 0
+set /a TICKS+=1
+if !TICKS! GEQ 4320 exit /b 1
+set "SIZE=0"
+for %%F in ("%LOG%") do set /a SIZE=%%~zF/1024
+if !TICKS! EQU 1 echo     ... still working, the log is !SIZE! KB and cargo is writing to it
+rem A parenthesis inside an echo that sits in a block would close the block, so the two tests are
+rem written one after the other rather than as an if ... ( ... ) group.
+set /a MINS=!TICKS!/12
+set /a RATE=!MINS!%%5
+if !MINS! LSS 1 goto watch_cargo_loop
+if not !RATE! EQU 0 goto watch_cargo_loop
+echo     ... still working: !MINS! min so far, the log is !SIZE! KB; one large crate can take several
+goto watch_cargo_loop
 
-:show_new_log
-if not exist "%LOG%" exit /b 0
-set "I=0"
-for /f "usebackq delims=" %%L in ("%LOG%") do (
-  set /a I+=1
-  if !I! GTR !SHOWN! (
-    rem Assign the line first: build output holds &, | and < >, which would run as commands if
-    rem the line were expanded into the echo at parse time.
-    set "CARGO_LINE=%%L"
-    echo(!CARGO_LINE!
-    rem A memory of what was printed, which :settle_log adds to the log once the command has ended.
-    rem It is not read back while the command runs, so this copy cannot feed itself.
-    if defined MSGLOG ( >> "!MSGLOG!" echo(!CARGO_LINE! )
-  )
-)
-set "SHOWN=!I!"
-exit /b 0
-
-rem Copy the lines the poller printed into the log, and set %SHOWN% to the number of lines the log
-rem holds now so that only later lines are shown.
-:settle_log
-if not exist "%MSGLOG%" goto log_lines
-type "%MSGLOG%" >> "%LOG%"
-del "%MSGLOG%" >nul 2>nul
-:log_lines
-set "SHOWN=0"
-if not exist "%LOG%" exit /b 0
-for /f "usebackq delims=" %%L in ("%LOG%") do set /a SHOWN+=1
-exit /b 0
-
-rem The OCR models, downloaded with the size of each file shown as it arrives. `cargo xtask models`
-rem fetches through curl, which prints nothing while it transfers when its output is not a
-rem terminal, so a 60 MB model on a slow line is minutes of still screen. Here the fetch runs in
-rem the background and the growing ".part" files are listed every ten seconds instead: the sizes
-rem moving is the proof that it is downloading, not hung.
+rem The OCR models. `cargo xtask models` downloads through curl, which prints nothing while it
+rem transfers when its output is not a terminal, so the step would otherwise sit silent for
+rem minutes. It runs in the background here and every ten seconds prints how far the files it is
+rem writing have come: a size that moves is the proof that it is downloading, not hung.
 :fetch_models
-for /f "tokens=1" %%T in ("%TIME%") do set "CARGO_START=%%T"
-echo     two files from ocrs-models.s3-accelerate.amazonaws.com, downloaded to assets\models:
+echo     two files from ocrs-models.s3-accelerate.amazonaws.com, about 60 MB together:
 echo       text-detection.onnx    finds the words on a page image
 echo       text-recognition.onnx  reads them
-echo     ^> cargo xtask models   (the progress lines below appear while it downloads)
+echo     ^> cargo xtask models   (started %TIME:~0,8%; this can take a few minutes)
+>> "%LOG%" echo.
+>> "%LOG%" echo ^> cargo xtask models   (started %TIME:~0,8%)
 set "MSTATUS=%TEMP%\pdfcraft-models-status.txt"
 set "MHELPER=%TEMP%\pdfcraft-models.cmd"
 del "%MSTATUS%" >nul 2>nul
-rem As in :run_cargo, the lines shown are kept here and written to the log when the fetch ends.
-set "MSGLOG=%TEMP%\pdfcraft-models-shown.txt"
-del "%MSGLOG%" >nul 2>nul
-> "%MSGLOG%" echo.
->> "%MSGLOG%" echo     ^> cargo xtask models   (started !CARGO_START!)
-call :log_lines
 > "%MHELPER%" echo @echo off
 >> "%MHELPER%" echo cargo xtask models ^>^> "%LOG%" 2^>^&1
 >> "%MHELPER%" echo ^> "%MSTATUS%" echo %%errorlevel%%
 start "" /b cmd /c ""%MHELPER%""
-call :models_progress
+call :watch_models
 set "MGAVE=%errorlevel%"
 set "MCODE=1"
 if exist "%MSTATUS%" set /p MCODE=<"%MSTATUS%"
-call :show_new_log
-call :settle_log
 del "%MHELPER%" >nul 2>nul
 del "%MSTATUS%" >nul 2>nul
 if not "%MGAVE%"=="0" goto fetch_models_gaveup
-if not "%MCODE%"=="0" exit /b 1
-for /f "tokens=1" %%T in ("%TIME%") do set "CARGO_END=%%T"
-echo     ok: cargo xtask models finished   (!CARGO_START! to !CARGO_END!)
->> "%LOG%" echo     ok: cargo xtask models finished   (!CARGO_START! to !CARGO_END!)
+if not "%MCODE%"=="0" goto fetch_models_failed
+echo     ok: cargo xtask models finished   (finished at %TIME:~0,8%)
+>> "%LOG%" echo     ok: cargo xtask models finished (finished at %TIME:~0,8%)
 exit /b 0
 :fetch_models_gaveup
-echo     note: gave up waiting after half an hour. The download is still running in the
-echo     background, so the build carries on; run cargo xtask models again to be sure.
+echo     note: gave up waiting after half an hour without progress. The download may still be
+echo     running, so the build carries on; run cargo xtask models again to be sure.
 >> "%LOG%" echo     note: gave up waiting for cargo xtask models after half an hour
 exit /b 1
+:fetch_models_failed
+echo     note: cargo xtask models ended with an error, and the log says why. Check that cargo
+echo     runs at all (cargo --version) and that the network works, then run it by hand.
+exit /b 1
 
-rem Wait for the fetch above, listing the sizes the files it writes grow to. The loop ends when the
-rem helper writes the status file, or gives up after half an hour with nothing arriving.
-:models_progress
-set "MSAME=0"
-set "MLAST=-1"
+rem Wait for cargo xtask models, printing the size of each file it is writing every ten seconds.
+rem It ends when the helper writes the status file, or after half an hour with nothing arriving.
+:watch_models
 set "MWAITS=0"
-:models_wait
-ping -n 11 127.0.0.1 >nul 2>nul
+set "MLAST=-1"
+:watch_models_loop
 if exist "%MSTATUS%" exit /b 0
+ping -n 11 127.0.0.1 >nul 2>nul
 set /a MWAITS+=1
-rem Half an hour with nothing arriving is a blocked network, not a download; stop rather than
-rem sit here for ever, and exit with 2 so the caller can say the fetch is still running.
-if !MWAITS! GEQ 180 exit /b 2
-call :models_sizes
-if not "!MTOTAL!"=="!MLAST!" set /a MWAITS=0
-if "!MTOTAL!"=="!MLAST!" set /a MSAME+=1
-if not "!MTOTAL!"=="!MLAST!" set "MSAME=0"
-set "MLAST=!MTOTAL!"
-if !MSAME! EQU 6 echo     ... the size has not moved for a minute: a slow or blocked line, not a hang
-if !MSAME! EQU 12 echo     ... two minutes unchanged. Check the network or HTTPS_PROXY, or press Ctrl+C;
-if !MSAME! EQU 12 echo     ... then run cargo xtask models by hand. The build works without the models.
-goto models_wait
-
-rem List each model file as it grows, and add the sizes up into %MTOTAL%.
-:models_sizes
+if !MWAITS! GEQ 180 exit /b 1
 set "MTOTAL=0"
-set "MLISTED="
-if exist "%ROOT%\assets\models\*.part" for %%F in ("%ROOT%\assets\models\*.part") do (
-  set "MBYTES=0"
-  for %%B in ("%%~fF") do set "MBYTES=%%~zB"
-  set /a MKILO=!MBYTES!/1024
-  set /a MTOTAL+=!MBYTES!
-  set "MLISTED=1"
+set "MWRITING="
+for %%F in ("%ROOT%\assets\models\*.part") do (
+  set "MWRITING=1"
+  set "MKILO=0"
+  for %%B in ("%%~fF") do set /a MKILO=%%~zB/1024
+  for %%B in ("%%~fF") do set /a MTOTAL+=%%~zB
   echo     downloading %%~nxF  !MKILO! KB so far
 )
-if defined MLISTED exit /b 0
-rem Nothing is being written: either curl is verifying a finished file, or it has not started.
-if exist "%ROOT%\assets\models\text-detection.onnx" set "MTOTAL=1"
-if exist "%ROOT%\assets\models\text-recognition.onnx" set "MTOTAL=1"
-if "%MTOTAL%"=="0" echo     ... waiting for the first bytes; curl is quiet until it starts writing
-exit /b 0
+if defined MWRITING goto watch_models_moved
+echo     ... no bytes yet: curl is quiet until it starts writing
+if exist "%ROOT%\assets\models\text-detection.onnx" echo     ... text-detection.onnx is already here, so the second file is next
+goto watch_models_loop
+:watch_models_moved
+rem A size that moved means the download is alive, so the half-hour clock starts again.
+if not "!MTOTAL!"=="!MLAST!" set /a MWAITS=0
+set "MLAST=!MTOTAL!"
+goto watch_models_loop
 
 rem The OCR models, with their size, as a check that a fetch really produced them.
 :model_sizes
@@ -499,13 +467,23 @@ set "MDIR=%ROOT%\assets\models"
 if not exist "%MDIR%\text-detection.onnx" goto model_sizes_partial
 if not exist "%MDIR%\text-recognition.onnx" goto model_sizes_partial
 for %%F in ("%MDIR%\text-detection.onnx" "%MDIR%\text-recognition.onnx") do (
-  set "MKILO=0"
-  for %%B in ("%%~fF") do set /a MKILO=%%~zB/1024
-  echo     ok: assets\models\%%~nxF  (!MKILO! KB)
+  set "MBYTES=0"
+  for %%B in ("%%~fF") do set "MBYTES=%%~zB"
+  set /a MKILO=!MBYTES!/1024
+  echo     ok: assets\models\%%~nxF  !MKILO! KB
 )
 exit /b 0
 :model_sizes_partial
 echo     note: assets\models does not hold both model files
+exit /b 0
+
+rem The lines of the log that explain a failure. :tail prints them without delayed expansion, so
+rem the `!` in cargo's quoted Rust code arrives intact.
+:show_errors
+if not exist "%LOG%" exit /b 0
+findstr /I /C:"error" /C:"panicked" /C:"could not compile" /C:"custom build command" /C:"CMake Error" /C:"LINK :" /C:"linker" /C:"No space left" "%LOG%" > "%TEMP%\pdfcraft-build-errors.txt" 2>nul
+if exist "%TEMP%\pdfcraft-build-errors.txt" call :tail "%TEMP%\pdfcraft-build-errors.txt" 40
+if exist "%TEMP%\pdfcraft-build-errors.txt" del "%TEMP%\pdfcraft-build-errors.txt" >nul 2>nul
 exit /b 0
 
 rem Up to %2 lines of the file %1.
@@ -607,8 +585,8 @@ exit /b %errorlevel%
 :step
 rem %1 is the step's name. The clock time it starts at lets a quiet step be seen to be alive.
 echo.
-for /f "tokens=1" %%T in ("%TIME%") do echo ==^> %~1   ^(started %%T^)
-for /f "tokens=1" %%T in ("%TIME%") do >> "%LOG%" echo ==^> %~1   ^(started %%T^)
+for /f "tokens=1" %%T in ("%TIME%") do echo ==^> %~1   [started %%T]
+for /f "tokens=1" %%T in ("%TIME%") do >> "%LOG%" echo ==^> %~1   [started %%T]
 exit /b 0
 
 :fail
@@ -652,8 +630,8 @@ if /I "%KIND%"=="test" echo  The tests passed.
 if /I "%KIND%"=="check" echo  Every prerequisite is present.
 echo  Log:     %LOG%
 echo ==============================================================================
-endlocal
-exit /b 0
+set "EXITCODE=0"
+goto hold
 
 :summary_failed
 echo ==============================================================================
@@ -667,8 +645,28 @@ call :tail "%LOG%" 25
 if /I "%KIND%"=="test" echo  Fix what the log shows, then run build.bat test again.
 if /I "%KIND%"=="check" echo  Fix what the log shows, then run build.bat check again.
 if /I "%KIND%"=="app" echo  Fix what the log shows, then run build.bat again.
-endlocal
-exit /b 1
+echo ==============================================================================
+set "EXITCODE=1"
+goto hold
+
+rem The last thing build.bat does. A window opened by double-clicking closes the instant the
+rem script ends and takes the reason for a failure with it, so the window waits for a key.
+rem
+rem The prompt is in English on purpose: the rest of build.bat's output is English, and a Polish
+rem prompt would come out as question marks on a console with the wrong code page.
+rem PDFCRAFT_NO_PAUSE=1 makes the run end by itself, for a test or an unattended machine.
+:hold
+echo.
+if defined PDFCRAFT_NO_PAUSE goto hold_end
+if defined PDFCRAFT_BUILD_WINDOW if defined HELD > "%HELD%" echo held
+rem One key, not a question: choice would need a Y or N from the keyboard, and pressing anything
+rem else would leave this window waiting for a letter it never explains. pause takes any key, and
+rem a key pressed during the run is not swallowed, so the window cannot walk past it.
+echo Press any key to close this window.
+pause >nul
+:hold_end
+rem No endlocal: the exit code has to survive it, and this is the end of the script anyway.
+exit /b %EXITCODE%
 
 :usage
 echo.
@@ -692,5 +690,5 @@ echo    --help           this text
 echo.
 echo  docs\building.md has the same steps by hand and what each error means.
 echo.
-endlocal
-exit /b 0
+set "EXITCODE=0"
+goto hold

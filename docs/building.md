@@ -65,22 +65,30 @@ ones with `winget` (Rust through rustup, Visual Studio Build Tools, CMake and Gi
   skipped when they are already in `assets/models`);
 - checks out `craft-fonts` beside the repository on request, for the Japanese interface and
   Japanese text in edited PDFs (optional; the app builds and runs without it);
-- writes a full transcript to `build-log.txt`, copies every new line of it to the screen while
-  a step runs, and shows the last of it when a step fails;
-- can build the release app, the CLI, the tests, or just check the prerequisites.
+- writes a full transcript to `build-log.txt` and, when a step fails, prints the lines of it that
+  explain the failure;
+- can build the release app, the CLI, the tests, or just check the prerequisites;
+- keeps its window open when it ends, so a failure can be read rather than glimpsed.
 
-Every step header carries the time it started, so a step that prints nothing for a while can be
-seen to be alive. Each `cargo` command prints its output as it arrives: during a build that is
-one line per crate cargo finishes, and during `build.bat test` it is each test binary's results.
-The log is written by `cargo` itself, and `build.bat` copies its new lines to the screen, so the
-two never disagree.
+Every step header carries the time it started, and a long step prints a line every five seconds
+with the elapsed time and the size of the log, so a quiet stretch is visibly a quiet stretch and
+not a hang. cargo's own output — one line per crate compiled, each test binary's results — goes to
+`build-log.txt`; the screen shows the heartbeat, and the log is always complete.
 
-The OCR model download is the one step that cannot show a percentage: `cargo xtask models` fetches
-through `curl`, which reports no progress when it is not writing to a terminal. `build.bat` runs
-that fetch in the background and lists the growing `assets\models\*.part` files every ten
-seconds instead, then the sizes of the finished files. A minute or two on the same size is a slow
-line, not a hang; after two minutes it says so, and after half an hour with nothing arriving it
-stops waiting and the build carries on without the models.
+The OCR model download cannot show a percentage: `cargo xtask models` fetches through `curl`,
+which reports no progress when it is not writing to a terminal. `build.bat` runs that fetch in the
+background and prints the size of the file being written every ten seconds instead, then the size
+of each finished model. A minute or two on the same size is a slow line, not a hang; after half an
+hour with nothing arriving it stops waiting and the build carries on without the models.
+
+The window ends with `Press any key to close this window`, and the exit code is the one the build
+had: 0 when it worked, 1 when it did not, also when Windows itself reported an error that
+`build.bat` never saw. Two settings change that, for scripts and unattended machines:
+
+| Variable | Effect |
+|---|---|
+| `PDFCRAFT_NO_PAUSE=1` | end without waiting for a key, as a build server wants |
+| `--in-window` | what `build.bat` passes to its own copy inside `cmd /c`; not for use by hand |
 
 ```bat
 build.bat                     :: release desktop app (apps\pdfcraft) + OCR models
