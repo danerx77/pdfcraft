@@ -643,6 +643,8 @@ const SAVE_SETTING: &str = "setting.save";
 const DELETE_SETTING: &str = "setting.delete";
 /// Whether a name picked from the row's list loads that setting: the ask carries the name after it.
 const LOAD_SETTING: &str = "setting.load:";
+/// Reading settings from a file another copy of the app wrote (Acrobat's "Import").
+const IMPORT_SETTINGS: &str = "setting.import";
 
 /// The field the settings row keeps the setting's name in, and the names already saved.
 const SETTING_NAME: &str = "setting.name";
@@ -997,6 +999,9 @@ fn settings_row() -> Param {
                 Text::new(tl!("or")).shade(Shade::Muted).show(ui);
             }
             TextField::new(tl!("Name"), Bind::bound(&mut chosen)).width_chars(18).show(ui);
+            if clicked(&Button::new(tl!("Import…").to_string()).tooltip(tl!("Read saved settings from a file")).show(ui)) {
+                cx.request_action(IMPORT_SETTINGS);
+            }
             // Delete takes away a setting the file keeps: a name not saved yet has nothing to delete.
             delete = clicked(&Button::new(tl!("Delete").to_string()).enabled(kept.iter().any(|name| *name == before)).show(ui));
             if clicked(&Button::new(tl!("Save setting").to_string()).enabled(!chosen.trim().is_empty()).show(ui)) {
@@ -1745,6 +1750,37 @@ impl PdfCraftApp {
             self.save_settings();
             self.notify_fmt("Saved the setting {name}", &[("name", &name)]);
             self.refresh_marks_settings(kind);
+        }
+        if action.as_deref() == Some(IMPORT_SETTINGS) {
+            // A file of saved settings, as another copy of the app wrote them (`store`'s JSON): every
+            // name it holds is added here, or replaced by the file's values.
+            let target = self.pick_target(Some(doc_id));
+            let pick = craft::host::PickRequest::open("marks.settings").filter(tl!("Saved settings"), &["json"]);
+            self.pick_file(pick, target, move |app: &mut PdfCraftApp, _: &egui::Context, picked| {
+                match app.read_picked(picked).map(|files| files.into_iter().next()) {
+                    Ok(Some((name, bytes))) => {
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        let imported = HeaderFooterRemembered::list(Some(text.trim()));
+                        if imported.is_empty() {
+                            app.notify_fmt("{name} holds no saved settings", &[("name", &name)]);
+                            return;
+                        }
+                        let mut kept = HeaderFooterRemembered::list(app.marks_settings.as_deref());
+                        for (name, values) in imported {
+                            match kept.iter_mut().find(|(saved, _)| *saved == name) {
+                                Some(entry) => entry.1 = values,
+                                None => kept.push((name, values)),
+                            }
+                        }
+                        app.marks_settings = Some(HeaderFooterRemembered::store(&kept));
+                        app.save_settings();
+                        app.refresh_marks_settings(kind);
+                        app.notify_fmt("Read {n} settings from {name}", &[("n", &kept.len().to_string()), ("name", &name)]);
+                    }
+                    Ok(None) => {}
+                    Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+                }
+            });
         }
         if let Some(picked) = action.as_deref().and_then(|asked| asked.strip_prefix(LOAD_SETTING)) {
             // A name chosen from the list: its values fill the rows, as choosing a preset does.
