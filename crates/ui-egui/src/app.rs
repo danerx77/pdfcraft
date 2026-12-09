@@ -309,7 +309,9 @@ impl PdfCraftApp {
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
             show_form_field_reminder: true,
-            highlight_fields: true,
+            // Form fields keep their own appearance: the blue highlight is what the toolbar's
+            // Highlight Fields turns on, not what a document opens with.
+            highlight_fields: false,
             units: Default::default(),
             show_page_boxes: false,
             blank_paper: crate::paper::Paper::system(),

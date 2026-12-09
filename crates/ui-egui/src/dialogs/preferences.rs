@@ -229,7 +229,7 @@ impl PrefsDraft {
             full_screen_fill: true,
             full_screen_escape_exits: true,
             show_form_field_reminder: true,
-            highlight_fields: true,
+            highlight_fields: false,
             always_default_view: false,
             text_links: true,
             units: Unit::default(),

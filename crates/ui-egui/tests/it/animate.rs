@@ -79,5 +79,5 @@ fn a_fillable_field_beside_push_buttons_still_shows_the_form_bar() {
     let text = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 160 200 180] /P 3 0 R >>";
     let h = open(pdf(&[&button, text, SCREEN]));
     h.get_by_label_contains("This document contains 2 interactive form fields.");
-    h.get_by_label("Hide field highlights");
+    h.get_by_label("Highlight fields");
 }

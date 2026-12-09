@@ -1199,7 +1199,7 @@ fn highlight_fields_tints_the_field_area() {
     let _gpu = gpu();
     let mut h = form_harness();
     h.set_option("panel", "none").unwrap();
-    // Highlighting is on by default; start from plain fields.
+    // Fields open plain; the bar's button tints them.
     h.set_option("fields", "off").unwrap();
     crate::support::settle(&mut h);
     let r = rect(&h, 0).expect("page 1");
@@ -1671,15 +1671,18 @@ fn round_check_boxes_get_a_round_highlight() {
 }
 
 /// Acrobat's Highlight existing fields is a preference, not a per-document choice: turned off
-/// once, the next document (and the next session) opens with fields plain. New settings start
-/// with it on.
+/// once, the next document (and the next session) opens with fields plain. A document opens with
+/// plain fields unless the setting says otherwise: the blue tint is what the bar turns on.
 #[test]
-fn field_highlighting_is_on_by_default_and_remembered() {
+fn field_highlighting_is_off_by_default_and_remembered() {
     use egui_kittest::kittest::Queryable;
     let mut h = form_harness();
     h.set_option("panel", "none").unwrap();
     h.run_steps(4);
-    assert!(h.state().views[0].session.highlight_fields, "on by default");
+    assert!(!h.state().views[0].session.highlight_fields, "plain by default");
+    h.get_by_label("Highlight fields").click();
+    h.run_steps(4);
+    assert!(h.state().views[0].session.highlight_fields);
     h.get_by_label("Hide field highlights").click();
     h.run_steps(4);
     assert!(!h.state().views[0].session.highlight_fields);
@@ -1702,9 +1705,9 @@ fn stored_field_highlight_choice_wins_over_the_default() {
     for (stored, expected) in [
         (r#"{"behavior": {"highlight_fields": false}}"#, false),
         (r#"{"behavior": {"highlight_fields": true}}"#, true),
-        (r#"{}"#, true),
-        (r#"{"behavior": {"highlight_fields": "no"}}"#, true),
-        (r#"{"behavior": {"highlight_fields": null}}"#, true),
+        (r#"{}"#, false),
+        (r#"{"behavior": {"highlight_fields": "no"}}"#, false),
+        (r#"{"behavior": {"highlight_fields": null}}"#, false),
     ] {
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();

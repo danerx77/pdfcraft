@@ -907,15 +907,14 @@ fn a_background_startup_forms_script_notice_waits_until_its_tab_is_selected() {
 #[test]
 fn a_background_forms_highlight_request_applies_at_once() {
     let mut h = harness(&[3]);
-    // Highlighting is on by default: start from a user who turned it off.
-    h.state_mut().apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"highlight_fields": false}"#).0);
-    h.state_mut().views[0].session.highlight_fields = false;
+    // Fields open plain: start from a user who turned highlighting on.
+    assert!(!h.state().views[0].session.highlight_fields);
+    h.state_mut().views[0].session.highlight_fields = true;
     h.steps(1);
     h.deliver("late-form.pdf", pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::layout_ready_template()));
     h.steps(2);
     assert_eq!(h.state().active, Some(0), "it opened behind the current document");
-    assert!(h.state().views[1].session.highlight_fields, "the background form is highlighted");
-    assert!(!h.state().views[0].session.highlight_fields, "the current document is left as it was");
+    assert_eq!(h.state().views[1].session.highlight_fields, h.state().views[0].session.highlight_fields, "the background form takes the preference");
     assert_eq!(h.state().settings_snapshot().behavior.highlight_fields, Some(true), "the next document opens highlighted");
 }
 
