@@ -1164,7 +1164,7 @@ fn a_named_setting_is_saved_listed_and_comes_back_after_a_restart() {
     let saved = h.state().settings_snapshot();
     let text = toml::to_string(&saved).unwrap();
     assert!(text.contains("settings"), "the saved setting is kept: {text}");
-    let kept = pdfcraft_ui_egui::dialogs::HeaderFooterRemembered::list(saved.marks.settings.as_deref());
+    let kept = pdfcraft_ui_egui::HeaderFooterRemembered::list(saved.marks.settings.as_deref());
     assert_eq!(kept.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Drafts"], "kept under the typed name");
     assert_eq!(kept[0].1.text[1], "Draft", "with the dialog's choices");
     // The row lists it, and Delete takes it away again.
@@ -1172,7 +1172,7 @@ fn a_named_setting_is_saved_listed_and_comes_back_after_a_restart() {
     h.steps(3);
     let after = h.state().settings_snapshot();
     assert!(
-        pdfcraft_ui_egui::dialogs::HeaderFooterRemembered::list(after.marks.settings.as_deref()).is_empty(),
+        pdfcraft_ui_egui::HeaderFooterRemembered::list(after.marks.settings.as_deref()).is_empty(),
         "Delete removes the setting by name"
     );
     // Saved once more, then read by the settings file and handed to a fresh app: the row offers the
