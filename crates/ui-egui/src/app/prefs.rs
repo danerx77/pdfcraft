@@ -272,7 +272,7 @@ impl PdfCraftApp {
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
         // The Header and Footer dialog's choices (#8554): its boxes, face and margins, not the
         // pages they go on.
-        let marks = settings::Marks { header_footer: json_text(&crate::dialogs::HeaderFooterRemembered::of(&self.marks_draft.hf).to_json()) };
+        let marks = settings::Marks { header_footer: json_text(&crate::dialogs::HeaderFooterRemembered::of(&self.marks_draft).to_json()) };
         PdfCraftSettings { layout, print, marks, behavior, view, comment, signature, dock, recent, hotbar, session }
     }
 
@@ -303,6 +303,9 @@ impl PdfCraftApp {
     fn apply_marks(&mut self, s: &settings::Marks) {
         if let Some(hf) = parsed_kept(&s.header_footer).and_then(|v| crate::dialogs::HeaderFooterRemembered::from_json(&v)) {
             self.marks_draft.hf = hf.into_header_footer();
+            // The two format picks come back with the settings: the numbering a job inserts is
+            // what the next dialog should start from, as Acrobat's does.
+            hf.restore_picks(&mut self.marks_draft);
         }
     }
 

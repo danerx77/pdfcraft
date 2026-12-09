@@ -172,11 +172,19 @@ pub struct HeaderFooterRemembered {
     pub margins: [f64; 4],
     pub start_number: u32,
     pub shrink: bool,
+    /// Which page-number format Insert Page Number inserts, as the dialog's list indexes it.
+    pub page_format: usize,
+    /// Which date format Insert Date inserts, as the dialog's list indexes it.
+    pub date_format: usize,
+    /// The box Insert Page Number and Insert Date type into, as the dialog numbers its six.
+    pub focused_box: usize,
 }
 
 impl HeaderFooterRemembered {
-    /// The remembered form of `hf`.
-    pub fn of(hf: &HeaderFooter) -> Self {
+    /// The remembered form of the dialog's `draft`: the header and footer settings themselves, and
+    /// the two format picks Insert Page Number and Insert Date use, which the draft keeps beside them.
+    pub fn of(draft: &MarksDraft) -> Self {
+        let hf = &draft.hf;
         let font = match hf.font {
             FontFamily::Helvetica => "helvetica",
             FontFamily::Times => "times",
@@ -191,6 +199,9 @@ impl HeaderFooterRemembered {
             margins: hf.margins,
             start_number: hf.start_number,
             shrink: hf.shrink,
+            page_format: draft.page_format,
+            date_format: draft.date_format,
+            focused_box: draft.focused_box,
         }
     }
 
@@ -224,6 +235,20 @@ impl HeaderFooterRemembered {
         hf
     }
 
+    /// Reads the two format picks back into `draft`; a pick this build has no entry for is left as
+    /// the draft has it, so a shorter list than the one saved never refuses the whole entry.
+    pub fn restore_picks(&self, draft: &mut MarksDraft) {
+        if self.page_format < PAGE_FORMATS.len() {
+            draft.page_format = self.page_format;
+        }
+        if self.date_format < DATE_FORMATS.len() {
+            draft.date_format = self.date_format;
+        }
+        if self.focused_box < 6 {
+            draft.focused_box = self.focused_box;
+        }
+    }
+
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "text": self.text,
@@ -234,6 +259,9 @@ impl HeaderFooterRemembered {
             "margins": self.margins,
             "start_number": self.start_number,
             "shrink": self.shrink,
+            "page_format": self.page_format,
+            "date_format": self.date_format,
+            "focused_box": self.focused_box,
         })
     }
 
@@ -261,6 +289,11 @@ impl HeaderFooterRemembered {
             margins,
             start_number: u32::try_from(v.get("start_number")?.as_u64()?).ok()?,
             shrink: v.get("shrink")?.as_bool()?,
+            // Entries written before the picks were kept read back with the first of each, as the
+            // dialog opens.
+            page_format: v.get("page_format").and_then(serde_json::Value::as_u64).and_then(|k| usize::try_from(k).ok()).unwrap_or(0),
+            date_format: v.get("date_format").and_then(serde_json::Value::as_u64).and_then(|k| usize::try_from(k).ok()).unwrap_or(0),
+            focused_box: v.get("focused_box").and_then(serde_json::Value::as_u64).and_then(|k| usize::try_from(k).ok()).unwrap_or(1),
         })
     }
 }
@@ -1684,8 +1717,24 @@ mod tests {
             start_number: 3,
             shrink: true,
         };
-        let kept = HeaderFooterRemembered::of(&hf);
+        let draft = MarksDraft { hf: hf.clone(), page_format: 2, date_format: 3, focused_box: 5, ..MarksDraft::default() };
+        let kept = HeaderFooterRemembered::of(&draft);
         assert_eq!(kept.font, "courier");
+        // The picks come back too: the numbering a job inserts is the dialog's next starting point.
+        let mut read_back = MarksDraft::default();
+        kept.restore_picks(&mut read_back);
+        assert_eq!((read_back.page_format, read_back.date_format, read_back.focused_box), (2, 3, 5));
+        // A pick this build has no entry for leaves the draft as it is.
+        let mut longer = kept.clone();
+        longer.page_format = usize::MAX;
+        longer.date_format = usize::MAX;
+        longer.focused_box = 9;
+        let mut untouched = MarksDraft::default();
+        longer.restore_picks(&mut untouched);
+        assert_eq!(
+            (untouched.page_format, untouched.date_format, untouched.focused_box),
+            (0, 0, MarksDraft::default().focused_box)
+        );
         let back = HeaderFooterRemembered::from_json(&kept.to_json()).expect("its own JSON reads back");
         assert_eq!(back, kept);
         assert_eq!(back.into_header_footer(), hf);
