@@ -907,6 +907,12 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
+        // Closing the Tools panel puts the editing tools down with it: a text tool or Edit text left
+        // up without its panel keeps the page's objects framed and editable, and the way back to
+        // the tool is the panel that closed.
+        if !self.left_open() && matches!(self.quick_tool, QuickTool::EditText | QuickTool::AddText) && self.mode != Mode::Edit {
+            self.put_down_edit_text(ctx);
+        }
         self.apply_text_of_put_down_tool(ctx);
         self.process_pending_edits(ctx);
         self.poll_export();
