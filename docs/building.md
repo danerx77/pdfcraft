@@ -101,6 +101,7 @@ build.bat test                :: build and run the tests
 build.bat check               :: prerequisites only, installs nothing
 build.bat --install-deps      :: install missing prerequisites with winget, then build
 build.bat --with-fonts        :: clone craft-fonts beside the repo first (a git clone)
+build.bat --with-i18n         :: clone craft-i18n beside the repo first (a git clone)
 build.bat --run               :: launch target\release\pdfcraft.exe when it is built
 ```
 
@@ -172,8 +173,11 @@ Both are optional, and a build without them prints no error.
   is refused with a message saying so, and the interface stays in the bundled Latin faces. Polish,
   Greek and Cyrillic text needs nothing extra: the bundled Inter face draws those letters.
 - **craft-i18n** — the translated interface catalogs (`CRAFT_I18N_DIR`, at the commit in
-  `craft-i18n.rev`). Without it the interface is English only. `CRAFT_I18N_REQUIRED=1` turns a
-  missing catalog into an error, as releases do.
+  `craft-i18n.rev`). Without it the interface is English only, whatever the language preference
+  says: a build prints `craft-i18n: none` and the app has no Polish, German or Japanese to show.
+  `build.bat --with-i18n` clones the catalogs beside the repository and points the build at them
+  (a local `../craft-i18n` or `./craft-i18n` checkout is used when it is there, without the flag);
+  `CRAFT_I18N_REQUIRED=1` turns a missing catalog into an error, as releases do.
 
 ```sh
 git clone https://github.com/storytold/craft-fonts ../craft-fonts
@@ -232,7 +236,12 @@ checkout; the build succeeds (see [Optional build inputs](#optional-build-inputs
 
 **`CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset`** — you built as CI and releases do
 without the translations. Unset `CRAFT_I18N_REQUIRED`, or set `CRAFT_I18N_DIR` to a craft-i18n
-checkout.
+checkout (`build.bat --with-i18n` fetches one).
+
+**The interface is in English and Preferences ▸ Language does not change it** — this build has no
+catalogs: `build.bat` prints `craft-i18n: none` while looking for prerequisites. Run
+`build.bat --with-i18n` (it clones `craft-i18n` beside the repository at the commit in
+`craft-i18n.rev`) and build again; the setting then takes effect from the next start.
 
 **`No space left on device`** — a full workspace build needs several GB. `cargo clean`, or use the
 `low-disk` profile.

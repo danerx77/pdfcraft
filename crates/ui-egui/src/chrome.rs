@@ -81,16 +81,12 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(files) = dropped
         && !app.combine_showing()
     {
-        // While the page grid shows, it takes files dropped anywhere in the window: one let go off the grid goes
-        // in after the last page, as there is no gap under the pointer to say where.
-        let grid = app.active_ids().filter(|(_, id)| app.session.get(*id).is_some_and(|doc| doc.allows_assembly())).map(|(index, _)| index);
-        match grid.and_then(|index| app.views.get_mut(index)).filter(|view| view.organize) {
-            Some(view) => view.dropped_files = Some((usize::MAX, files)),
-            None => {
-                let ctx = ui.ctx().clone();
-                app.open_dropped(&ctx, files);
-            }
-        }
+        // Every file dropped on the window opens, as its own document tab — also while Organize shows, where a
+        // drop could otherwise be read as pages for the grid. The grid takes a file dropped on its own thumbnails,
+        // where the pointer says where in the order it goes (the `positional` veil above lets it); a file let go
+        // anywhere else is a file the user brought to work on, not one more page of the document in front.
+        let ctx = ui.ctx().clone();
+        app.open_dropped(&ctx, files);
     }
 }
 

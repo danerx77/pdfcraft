@@ -20,3 +20,8 @@ AWS_LC_SYS_CFLAGS = "-DBORINGSSL_NO_STATIC_INITIALIZER"
 # already in the environment wins (CI sets its own), and a missing checkout only gives the
 # "building without craft-fonts" warning.
 CRAFT_FONTS_DIR = { value = "../craft-fonts", relative = true }
+
+# The optional craft-i18n build input (the translated interface; see crates/ui-egui/build.rs). The
+# same rule as the fonts: a checkout beside this repository is embedded when there is one, and a
+# `CRAFT_I18N_DIR` in the environment wins. A missing checkout only makes the interface English.
+CRAFT_I18N_DIR = { value = "../craft-i18n", relative = true }

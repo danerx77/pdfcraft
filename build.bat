@@ -21,6 +21,7 @@ rem    --debug          a debug build: faster to compile, slower to run
 rem    --release        a release build (the default)
 rem    --run            start the app when the build succeeds
 rem    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
+rem    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 rem    --install-deps   install missing prerequisites with winget, without asking
 rem    --no-models      skip fetching the OCR models
 rem    --help           this text
@@ -63,6 +64,7 @@ set "PROFILE=release"
 set "PROFILE_FLAG=--release"
 set "RUN_AFTER="
 set "WITH_FONTS="
+set "WITH_I18N="
 set "INSTALL_DEPS="
 set "FETCH_MODELS=1"
 
@@ -81,6 +83,7 @@ if /I "%~1"=="--debug"       goto arg_debug
 if /I "%~1"=="--release"     goto arg_release
 if /I "%~1"=="--run"         goto arg_run
 if /I "%~1"=="--with-fonts"  goto arg_fonts
+if /I "%~1"=="--with-i18n"   goto arg_i18n
 if /I "%~1"=="--install-deps" goto arg_install
 if /I "%~1"=="--no-models"   goto arg_nomodels
 echo  warning: "%~1" is not an option build.bat knows, so it is ignored; build.bat --help lists them.
@@ -113,6 +116,9 @@ set "RUN_AFTER=1"
 goto arg_next
 :arg_fonts
 set "WITH_FONTS=1"
+goto arg_next
+:arg_i18n
+set "WITH_I18N=1"
 goto arg_next
 :arg_install
 set "INSTALL_DEPS=1"
@@ -234,6 +240,32 @@ if exist "%ROOT%\..\craft-fonts\Cargo.toml" set "CRAFT_FONTS_DIR=%ROOT%\..\craft
 if exist "%ROOT%\craft-fonts\Cargo.toml" set "CRAFT_FONTS_DIR=%ROOT%\craft-fonts"
 if defined CRAFT_FONTS_DIR echo     craft-fonts:    %CRAFT_FONTS_DIR%
 if not defined CRAFT_FONTS_DIR echo     craft-fonts:    none, so the Japanese faces are left out; the build is still complete.
+
+rem ---- craft-i18n, optional -------------------------------------------------------------------
+rem The interface translations live in their own repository, at the commit craft-i18n.rev names: the
+rem app looks its English strings up in them and falls back to English for any it is missing. Built
+rem without them the interface is English only, which is what a build on this machine was showing.
+if not defined WITH_I18N goto i18n_done
+call :step "Fetching craft-i18n beside the repository, the interface translations"
+if exist "%ROOT%\..\craft-i18n\locales" goto i18n_present
+if exist "%ROOT%\craft-i18n\locales" goto i18n_present
+rem The commit craft-i18n.rev names, so the interface matches this build's strings.
+set "I18N_REV="
+if exist "%ROOT%\craft-i18n.rev" set /p I18N_REV=<"%ROOT%\craft-i18n.rev"
+if not defined I18N_REV echo     warning: craft-i18n.rev is missing, so the interface stays in English.
+if not defined I18N_REV goto i18n_done
+call git clone --filter=blob:none --no-checkout https://github.com/storytold/craft-i18n "%ROOT%\..\craft-i18n"
+if errorlevel 1 echo     warning: craft-i18n could not be cloned; the interface stays in English.
+if errorlevel 1 goto i18n_done
+call git -C "%ROOT%\..\craft-i18n" checkout --quiet %I18N_REV%
+if errorlevel 1 echo     warning: craft-i18n has no commit %I18N_REV%; the interface stays in English.
+:i18n_present
+:i18n_done
+set "CRAFT_I18N_DIR="
+if exist "%ROOT%\..\craft-i18n\locales" set "CRAFT_I18N_DIR=%ROOT%\..\craft-i18n"
+if exist "%ROOT%\craft-i18n\locales" set "CRAFT_I18N_DIR=%ROOT%\craft-i18n"
+if defined CRAFT_I18N_DIR echo     craft-i18n:     %CRAFT_I18N_DIR%
+if not defined CRAFT_I18N_DIR echo     craft-i18n:     none, so the interface is English only; build.bat --with-i18n adds the translations.
 
 rem ---- the build folder -----------------------------------------------------------------------
 call :step "Checking the build folder"
@@ -812,6 +844,7 @@ echo    --debug          a debug build: faster to compile, slower to run
 echo    --release        a release build, the default
 echo    --run            start the app when the build succeeds
 echo    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
+echo    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 echo    --install-deps   install missing prerequisites with winget, without asking
 echo    --no-models      skip fetching the OCR models
 echo    --help           this text
