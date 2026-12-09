@@ -1144,3 +1144,53 @@ fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
     assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
     assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }
+
+/// #8555: the Header and Footer dialog keeps named settings, as Acrobat's "Save setting" does —
+/// a name saved with the dialog's choices, listed by the row, deleted by name, and read back from
+/// the settings file by the next run.
+#[test]
+fn a_named_setting_is_saved_listed_and_comes_back_after_a_restart() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    // The centre header takes a line, and the row's name field is typed into: Save keeps both.
+    set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Draft"));
+    let name = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name");
+    name.focus();
+    name.type_text("Drafts");
+    h.steps(2);
+    h.get_by_label("Save setting").click();
+    h.steps(3);
+    let saved = h.state().settings_snapshot();
+    let text = toml::to_string(&saved).unwrap();
+    assert!(text.contains("settings"), "the saved setting is kept: {text}");
+    let kept = pdfcraft_ui_egui::dialogs::HeaderFooterRemembered::list(saved.marks.settings.as_deref());
+    assert_eq!(kept.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Drafts"], "kept under the typed name");
+    assert_eq!(kept[0].1.text[1], "Draft", "with the dialog's choices");
+    // The row lists it, and Delete takes it away again.
+    h.get_by_label("Delete").click();
+    h.steps(3);
+    let after = h.state().settings_snapshot();
+    assert!(
+        pdfcraft_ui_egui::dialogs::HeaderFooterRemembered::list(after.marks.settings.as_deref()).is_empty(),
+        "Delete removes the setting by name"
+    );
+    // Saved once more, then read by the settings file and handed to a fresh app: the row offers the
+    // name, and choosing it fills the dialog from the saved values.
+    h.get_by_label("Save setting").click();
+    h.steps(3);
+    let text = toml::to_string(&h.state().settings_snapshot()).unwrap();
+    let reloaded: pdfcraft_ui_egui::settings::PdfCraftSettings = toml::from_str(&text).unwrap();
+    let values = pdfcraft_ui_egui::HeaderFooterRemembered::list(reloaded.marks.settings.as_deref());
+    assert_eq!(values.len(), 1, "kept in the settings file: {text}");
+    assert_eq!(values[0].1.text[1], "Draft", "with the dialog's choices");
+    let mut app = fresh_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    app.apply_settings(&reloaded);
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+    assert!(app.execute(&ctx, "edit.header_footer"));
+    let dialog = app.dialogs.get_by_id::<HostedParamDialog>(dialog_id("marks.header_footer")).expect("open");
+    let listed = dialog.fields().text("setting.kept").expect("the row lists the saved names").to_owned();
+    assert!(listed.contains("Drafts"), "the saved name is in the row's list: {listed}");
+}

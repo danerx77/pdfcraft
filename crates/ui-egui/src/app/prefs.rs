@@ -272,7 +272,10 @@ impl PdfCraftApp {
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
         // The Header and Footer dialog's choices (#8554): its boxes, face and margins, not the
         // pages they go on.
-        let marks = settings::Marks { header_footer: json_text(&crate::dialogs::HeaderFooterRemembered::of(&self.marks_draft).to_json()) };
+        let marks = settings::Marks {
+            header_footer: json_text(&crate::dialogs::HeaderFooterRemembered::of(&self.marks_draft).to_json()),
+            settings: self.marks_settings.clone(),
+        };
         PdfCraftSettings { layout, print, marks, behavior, view, comment, signature, dock, recent, hotbar, session }
     }
 
@@ -301,6 +304,9 @@ impl PdfCraftApp {
     /// underline, margins and numbering, so the next opening starts from them. The pages to put
     /// them on stay the job's.
     fn apply_marks(&mut self, s: &settings::Marks) {
+        // The named settings, kept as written: `HeaderFooterRemembered::list` reads the ones this
+        // build understands and leaves the rest.
+        self.marks_settings = s.settings.clone().filter(|text| !text.trim().is_empty());
         if let Some(hf) = parsed_kept(&s.header_footer).and_then(|v| crate::dialogs::HeaderFooterRemembered::from_json(&v)) {
             self.marks_draft.hf = hf.into_header_footer();
             // The two format picks come back with the settings: the numbering a job inserts is

@@ -12,7 +12,11 @@ use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::contract::Show;
 use craft::ui::dialog::{DialogResult, dialog_id};
-use craft::ui::display::Text;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, ShowContainer as _, clicked};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::pickers::Select;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, PagerStep, PagerUnit, PanePager, Param, ParamDialog, ParamKind, ParamResult, PreviewState,
     SharedOverlay,
@@ -576,6 +580,74 @@ const DATE_FORMATS: [&str; 11] = [
 const BOX_NAMES: [&str; 6] =
     ["Left Header Text", "Center Header Text", "Right Header Text", "Left Footer Text", "Center Footer Text", "Right Footer Text"];
 
+/// Settings saved in the Header and Footer dialog are named, and kept in one JSON text in the
+/// settings file: `{"names": [{"name", "values"}...]}`, oldest first, so a name comes back in the
+/// next run (Acrobat's "Save setting"). The values are a [`HeaderFooterRemembered`], so a saved
+/// setting and the last choices are read the same way.
+impl HeaderFooterRemembered {
+    /// The saved settings read from the `settings` value: the stored entries that still read,
+    /// in their order.
+    pub fn list(saved: Option<&str>) -> Vec<(String, Self)> {
+        let Some(value) = saved.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok()) else {
+            return Vec::new();
+        };
+        value
+            .get("names")
+            .and_then(serde_json::Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let name = entry.get("name")?.as_str()?.to_owned();
+                        let values = Self::from_json(entry.get("values")?)?;
+                        Some((name, values))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `entries` as the `settings` value keeps them. The names are the file's, so one saved twice
+    /// keeps its first place and takes the newer values.
+    pub fn store(entries: &[(String, Self)]) -> String {
+        let names: Vec<serde_json::Value> =
+            entries.iter().map(|(name, values)| serde_json::json!({ "name": name, "values": values.to_json() })).collect();
+        serde_json::json!({ "names": names }).to_string()
+    }
+
+    /// `name` in `saved` (a `list` form): the saved setting's values, or `None` for a name it
+    /// does not hold.
+    pub fn named(saved: Option<&str>, name: &str) -> Option<Self> {
+        Self::list(saved).into_iter().find(|(saved, _)| saved == name).map(|(_, values)| values)
+    }
+
+    /// `saved` with `name` set to `values`: replaced where it is, or added at the end.
+    pub fn with_saved(saved: Option<&str>, name: &str, values: &Self) -> Vec<(String, Self)> {
+        let mut entries = Self::list(saved);
+        match entries.iter_mut().find(|(saved, _)| saved == name) {
+            Some(entry) => entry.1 = values.clone(),
+            None => entries.push((name.to_owned(), values.clone())),
+        }
+        entries
+    }
+
+    /// `saved` without `name`.
+    pub fn without_saved(saved: Option<&str>, name: &str) -> Vec<(String, Self)> {
+        Self::list(saved).into_iter().filter(|(saved, _)| saved != name).collect()
+    }
+}
+
+/// The two asks the settings row makes of the pass, which answers them with the dialog's values: save
+/// them under the name typed in the row, or delete the setting that name holds.
+const SAVE_SETTING: &str = "setting.save";
+const DELETE_SETTING: &str = "setting.delete";
+/// Whether a name picked from the row's list loads that setting: the ask carries the name after it.
+const LOAD_SETTING: &str = "setting.load:";
+
+/// The field the settings row keeps the setting's name in, and the names already saved.
+const SETTING_NAME: &str = "setting.name";
+const SETTING_KEPT: &str = "setting.kept";
+
 /// The key of the dialog for `kind`, which the host pass finds it by.
 fn dialog_key(kind: MarkKind) -> &'static str {
     match kind {
@@ -897,6 +969,56 @@ fn percent(key: &str, label: &'static str, default: f64) -> Param {
     Param::new(key, label, ParamKind::range(0.0, 100.0, default, Default::default())).decimals(1).unit(UnitKind::Percent).short_slider()
 }
 
+/// The settings the user saved, chosen by name: the row Acrobat puts above its own rows, with the
+/// names the app keeps, Save (under the typed name) and Delete. Choosing a name loads it here.
+///
+/// The names are the app's, from the `settings` table of the settings file, so a name saved once
+/// comes back in the next run; a header and footer typed by hand is not a setting until it is saved.
+fn settings_row() -> Param {
+    Param::custom("hf.settings", tl!("Saved setting"), |ui, fields, cx| {
+        let kept: Vec<String> =
+            fields.text(SETTING_KEPT).map(|json| serde_json::from_str::<Vec<String>>(json).unwrap_or_default()).unwrap_or_default();
+        let mut chosen = fields.text(SETTING_NAME).unwrap_or_default().to_owned();
+        let before = chosen.clone();
+        let mut delete = false;
+        let mut load = None;
+        let row = Row::new().show(ui, |ui, _| {
+            Text::new(tl!("Save setting:")).show(ui);
+            // The name the setting is saved under, and the ones already saved, beside it: a name in
+            // the list brings that setting's values in, and Save saves the dialog's under the typed
+            // name. The list is the names, so choosing one and typing it are the same act.
+            if !kept.is_empty() {
+                let entries: Vec<Entry<String>> = kept.iter().map(|name| Entry::new(name.clone(), Label::from(name.clone()))).collect();
+                // `value` is the list's current pick, not a press: only a new name asks for a load.
+                let picked = Select::new(tl!("Saved settings"), Bind::bound(&mut chosen), &entries).show(ui).value().cloned();
+                if let Some(picked) = picked.filter(|picked| *picked != before) {
+                    load = Some(picked);
+                }
+                Text::new(tl!("or")).shade(Shade::Muted).show(ui);
+            }
+            TextField::new(tl!("Name"), Bind::bound(&mut chosen)).width_chars(18).show(ui);
+            // Delete takes away a setting the file keeps: a name not saved yet has nothing to delete.
+            delete = clicked(&Button::new(tl!("Delete").to_string()).enabled(kept.iter().any(|name| *name == before)).show(ui));
+            if clicked(&Button::new(tl!("Save setting").to_string()).enabled(!chosen.trim().is_empty()).show(ui)) {
+                cx.request_action(SAVE_SETTING);
+            }
+        });
+        if let Some(name) = load {
+            // Picking a name is choosing it: the pass fills the rows from the saved values, and the
+            // row shows the name picked. Typing a name of one's own only names a new setting.
+            fields.set(SETTING_NAME, FieldValue::Text(name.clone()));
+            cx.request_action(format!("{LOAD_SETTING}{name}"));
+        } else if chosen != before {
+            fields.set(SETTING_NAME, FieldValue::Text(chosen));
+        }
+        if delete {
+            cx.request_action(DELETE_SETTING);
+        }
+        row.output
+    })
+    .companions([SETTING_KEPT.to_string(), SETTING_NAME.to_string()])
+}
+
 /// The six text boxes of Header & Footer: the box with focus is kept under `hf.focused`, which
 /// Insert Page Number and Insert Date type into.
 fn boxes_row() -> Param {
@@ -958,6 +1080,7 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
     let mut rows = Vec::new();
     match kind {
         MarkKind::HeaderFooter => {
+            rows.push(settings_row());
             if let Some(which) = which {
                 let first = which.first().map_or("", |(id, _)| id.as_str());
                 rows.push(Param::new("hf.which", tl!("Which header and footer:"), choice(which.iter().cloned(), first)));
@@ -1481,7 +1604,53 @@ impl PdfCraftApp {
         // The pager row is there from the first pass, so the dialog is sized with its row.
         dialog.set_preview_pager(Some(PanePager { shown: current + 1, count, shown_label: None, back: false, next: false, unit: PagerUnit::Page }));
         self.dialogs.open(dialog);
+        // The saved settings' names, and the one the draft last used: the row lists and picks them
+        // before it is drawn the first time.
+        if kind == MarkKind::HeaderFooter {
+            let saved = self.saved_marks_settings();
+            let names: Vec<String> = HeaderFooterRemembered::list(saved.as_deref()).into_iter().map(|(name, _)| name).collect();
+            let chosen = self.marks_setting.clone().unwrap_or_default();
+            if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(dialog_key(kind))) {
+                dialog.set_field(SETTING_KEPT, FieldValue::Text(serde_json::json!(names).to_string()));
+                dialog.set_field(SETTING_NAME, FieldValue::Text(chosen));
+            }
+        }
         self.marks_preview = Some(MarksPreview::new(kind, self.host.jobs_shared().clone(), self.wake.clone()));
+    }
+
+    /// The named settings the Header and Footer dialog has saved, as the settings file keeps them.
+    fn saved_marks_settings(&self) -> Option<String> {
+        self.marks_settings.clone()
+    }
+
+    /// The names of the saved settings, in the order the row lists them.
+    fn marks_setting_names(&self) -> Vec<String> {
+        HeaderFooterRemembered::list(self.marks_settings.as_deref()).into_iter().map(|(name, _)| name).collect()
+    }
+
+    /// The name a Save with nothing typed gives the setting: the one the dialog last used, else a
+    /// fresh `Setting n` that no saved name holds.
+    fn marks_setting_name(&self) -> String {
+        let name = self.marks_setting.clone().unwrap_or_default();
+        if !name.trim().is_empty() {
+            return name.trim().to_owned();
+        }
+        let names = self.marks_setting_names();
+        let mut at = names.len() + 1;
+        while names.iter().any(|name| name == &format!("Setting {at}")) {
+            at += 1;
+        }
+        format!("Setting {at}")
+    }
+
+    /// The names the row offers after a save or a delete: the dialog's list, and the name picked.
+    fn refresh_marks_settings(&mut self, kind: MarkKind) {
+        let names = self.marks_setting_names();
+        let chosen = self.marks_setting.clone().unwrap_or_default();
+        if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(dialog_key(kind))) {
+            dialog.set_field(SETTING_KEPT, FieldValue::Text(serde_json::json!(names).to_string()));
+            dialog.set_field(SETTING_NAME, FieldValue::Text(chosen));
+        }
     }
 
     /// The pages (0-based) selected in view `index`.
@@ -1547,7 +1716,46 @@ impl PdfCraftApp {
                 }
             });
         }
-        if let Some(action) = action {
+        // The saved settings: the row's name picked, Save Settings answered, or Delete. The values
+        // are the draft's, read from the fields below, so a setting saves what the dialog shows.
+        // A setting picked fills the rows below, once they have been read (a pass that read the
+        // row's old values after the setting's would undo them).
+        let mut loaded: Option<(String, HeaderFooterRemembered)> = None;
+        if action.as_deref() == Some(DELETE_SETTING) {
+            let name = fields.text(SETTING_NAME).unwrap_or_default().trim().to_owned();
+            if !name.is_empty() {
+                let kept = HeaderFooterRemembered::without_saved(self.marks_settings.as_deref(), &name);
+                self.marks_settings = Some(HeaderFooterRemembered::store(&kept));
+                // The name stays in the row, so the settings can be saved again under it.
+                self.marks_setting = Some(name.clone());
+                self.save_settings();
+                self.notify_fmt("Deleted the setting {name}", &[("name", &name)]);
+                self.refresh_marks_settings(kind);
+            }
+        }
+        if action.as_deref() == Some(SAVE_SETTING) {
+            let units = MarginUnits::of(self.units);
+            read_fields(&mut self.marks_draft, &fields, kind, &units);
+            let values = HeaderFooterRemembered::of(&self.marks_draft);
+            let typed = fields.text(SETTING_NAME).unwrap_or_default().trim().to_owned();
+            let name = if typed.is_empty() { self.marks_setting_name() } else { typed };
+            let kept = HeaderFooterRemembered::with_saved(self.marks_settings.as_deref(), &name, &values);
+            self.marks_settings = Some(HeaderFooterRemembered::store(&kept));
+            self.marks_setting = Some(name.clone());
+            self.save_settings();
+            self.notify_fmt("Saved the setting {name}", &[("name", &name)]);
+            self.refresh_marks_settings(kind);
+        }
+        if let Some(picked) = action.as_deref().and_then(|asked| asked.strip_prefix(LOAD_SETTING)) {
+            // A name chosen from the list: its values fill the rows, as choosing a preset does.
+            let picked = picked.to_owned();
+            if let Some(values) = HeaderFooterRemembered::named(self.marks_settings.as_deref(), &picked) {
+                loaded = Some((picked, values));
+            }
+        }
+        // Insert Page Number and Insert Date: the row's own two buttons. The settings row's asks are
+        // not insertions, and no other button of the dialog inserts anything.
+        if let Some(action) = action.as_deref().filter(|action| matches!(*action, "insert.page" | "insert.date")) {
             let (formats, key): (&[&str], _) = if action == "insert.page" { (&PAGE_FORMATS, "page_format") } else { (&DATE_FORMATS, "date_format") };
             let format = fields.text(key).and_then(|k| k.parse::<usize>().ok()).and_then(|k| formats.get(k));
             let focused = fields.int("hf.focused").map_or(0, |k| k.clamp(0, 5));
@@ -1574,13 +1782,27 @@ impl PdfCraftApp {
         read_fields(d, &fields, kind, &units);
         // Another header and footer chosen: the dialog fills in from it. A range changed from the one it filled in
         // is meant as shown from then on.
-        let refill = match d.updating {
+        let mut refill = match d.updating {
             Some(which) if d.updating != was => {
                 d.choose(which);
                 Some(opening_fields(d, kind, &units))
             }
             _ => None,
         };
+        // The saved setting the row names, over the rows as the dialog has them: its values are the
+        // whole of the header and footer, so they replace what the rows held.
+        if let Some((name, values)) = loaded {
+            d.hf = values.into_header_footer();
+            values.restore_picks(d);
+            self.marks_setting = Some(name);
+            let mut filled = opening_fields(d, kind, &units);
+            // A setting holds the header and footer, not the pages it goes on: the range and the one
+            // Update changes stay as the user chose them.
+            for key in ["range", "hf.which", "hf.range_kept"] {
+                let _ = filled.remove(key);
+            }
+            refill = Some(filled);
+        }
         let range_left = fields.bool("hf.range_kept") == Some(true) && !d.range_kept;
 
         if let Some(step) = step {
@@ -1955,5 +2177,38 @@ mod tests {
             Edit::AddWatermark { settings, .. } => assert_eq!(settings.offset, [-72.0, 36.0]),
             other => panic!("expected AddWatermark, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod saved_settings_tests {
+    use super::HeaderFooterRemembered;
+
+    fn values(text: &str) -> HeaderFooterRemembered {
+        let mut values = HeaderFooterRemembered::default();
+        values.text[0] = text.to_owned();
+        values
+    }
+
+    /// The saved settings' JSON is the settings file's: a name keeps the dialog's values, saving a
+    /// name again replaces them in place, and deleting one leaves the rest in their order.
+    #[test]
+    fn a_saved_setting_is_kept_by_name() {
+        let saved = HeaderFooterRemembered::store(&[("First".to_owned(), values("A"))]);
+        assert_eq!(HeaderFooterRemembered::named(Some(&saved), "First").unwrap().text[0], "A");
+        assert!(HeaderFooterRemembered::named(Some(&saved), "Second").is_none(), "no setting under a name not saved");
+        let both = HeaderFooterRemembered::with_saved(Some(&saved), "Second", &values("B"));
+        assert_eq!(both.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+        let again = HeaderFooterRemembered::with_saved(Some(&HeaderFooterRemembered::store(&both)), "First", &values("C"));
+        assert_eq!(again.len(), 2, "saving a name again replaces it");
+        assert_eq!(again[0].1.text[0], "C");
+        assert_eq!(again[1].1.text[0], "B", "and leaves the others");
+        let less = HeaderFooterRemembered::without_saved(Some(&HeaderFooterRemembered::store(&again)), "First");
+        assert_eq!(less.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Second"]);
+        // A value this build cannot read is left out, not the whole list.
+        let broken = r#"{"names": [{"name": "Ok", "values": {"text": ["A","","","","",""]}}, {"name": "Broken", "values": {"text": 5}}]}"#;
+        assert_eq!(HeaderFooterRemembered::list(Some(broken)).len(), 1);
+        assert!(HeaderFooterRemembered::list(Some("not json")).is_empty());
+        assert!(HeaderFooterRemembered::list(None).is_empty());
     }
 }

@@ -82,6 +82,8 @@ impl Print {
 pub struct Marks {
     /// JSON text: the header and footer dialog's choices (`HeaderFooterRemembered`).
     pub header_footer: Option<String>,
+    /// JSON text: the named settings the dialog saved, `HeaderFooterRemembered::store` of the list.
+    pub settings: Option<String>,
 }
 
 impl Marks {

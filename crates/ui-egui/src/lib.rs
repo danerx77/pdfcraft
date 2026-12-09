@@ -81,6 +81,7 @@ pub use canvas::DocView;
 /// 1440-wide screen at 150 % scaling, the tightest common half-screen split on Windows; the mode
 /// bar, tab strip and notice bars adapt below the old 820 minimum (#1913).
 pub const MIN_WINDOW_SIZE: [f32; 2] = [480.0, 520.0];
+pub use dialogs::HeaderFooterRemembered;
 pub use dialogs::properties::PropsTab;
 pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
@@ -760,6 +761,10 @@ pub struct PdfCraftApp {
     pub boxes_draft: pageboxes::BoxesDraft,
     /// Header & footer / watermark / background dialog state.
     pub marks_draft: marks_ui::MarksDraft,
+    /// The Header and Footer dialog's named settings, as the settings file keeps them
+    /// (`HeaderFooterRemembered::store`), and the name the dialog last used.
+    pub(crate) marks_settings: Option<String>,
+    pub(crate) marks_setting: Option<String>,
     /// The Update dialogs' preview page without the marks they replace.
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
     /// An attachment's Edit description dialog, and what it was opened for.
