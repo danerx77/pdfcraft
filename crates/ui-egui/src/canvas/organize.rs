@@ -261,16 +261,6 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
     picked
 }
 
-/// What a click on Organize's tab strip asked for.
-enum TabPick {
-    /// Bring tab `at` to the front.
-    Show(usize),
-    /// Add a file as a tab.
-    Add,
-    /// Close tab `at`.
-    Close(usize),
-}
-
 /// Bring tab `at` to the front. The bar's actions and the page commands stay this document's, so
 /// its selection and page are kept as they are; another file's grid is read-only, and that is
 /// the pick it is made with.
