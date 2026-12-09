@@ -282,7 +282,7 @@ call :step "Building"
 echo     a first build compiles the crates apps\pdfcraft uses and can take 10-25 minutes. Every 30
 echo     seconds a line appears with the time so far and the last thing cargo said; all of it is in
 echo     the log. Nothing is written into the source folders: the result is a program in
-echo     "%TARGETDIR%\%PROFILE%".
+echo     "%TARGETDIR%\%PROFILE%", and it exists only once this step says it succeeded.
 if /I "%KIND%"=="app" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft
 if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-cli
 if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
@@ -304,9 +304,18 @@ if /I "%KIND%"=="cli" call :report "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "the
 if /I "%KIND%"=="all" call :report "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "the desktop app"
 if /I "%KIND%"=="all" call :report "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "the command-line tool"
 if not defined RUN_AFTER goto summary
-if not exist "%TARGETDIR%\%PROFILE%\pdfcraft.exe" goto summary
+if not exist "%TARGETDIR%\%PROFILE%\pdfcraft.exe" goto nothing_to_run
 call :step "Starting the app"
-start "" "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+echo     ^> "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+start "" /D "%TARGETDIR%\%PROFILE%" "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+rem Windows' own words when it cannot start a program, not a silent return to the prompt.
+if errorlevel 1 echo     warning: Windows did not start it. Run it from Explorer, or by hand in a new window:
+if errorlevel 1 echo              "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+goto summary
+
+:nothing_to_run
+call :step "Starting the app"
+call :fail "there is nothing to run at %TARGETDIR%\%PROFILE%\pdfcraft.exe" "The build reported no program, so --run has nothing to start. The lines above say why: look for a FAILED step, or build-log.txt."
 goto summary
 
 :check_done
@@ -703,10 +712,22 @@ echo     %~2
 >> "%LOG%" echo FAILED: %~1 - %~2
 exit /b 1
 
+rem Where the program is when it is there, and a plain sentence when it is not, so nothing in
+rem the summary names a file to double-click that does not exist. %3 follows the path (--help
+rem for the CLI); this is printed for people, not run as a command.
+:run_line
+if not exist "%~1" echo  Not built yet: there is no file at "%~1", so there is nothing to open
+if not exist "%~1" exit /b 0
+if "%~3"=="" echo  %~2"%~1"
+if not "%~3"=="" echo  %~2"%~1"%~3
+exit /b 0
+
 :report
+rem The file's name, place, size and time: a copy left from an earlier build is told apart from
+rem the one this run wrote, and a path Windows would not find is shown as it is.
 if not exist "%~1" echo     warning: %~1 was not produced
 if not exist "%~1" exit /b 0
-for %%S in ("%~1") do echo     ok: %~2 - %%~fS
+for %%S in ("%~1") do echo     ok: %~2 - %%~fS  (%%~zS bytes, written %%~tS)
 exit /b 0
 
 :no_repo
@@ -727,10 +748,12 @@ echo.
 if defined FAILED goto summary_failed
 echo ==============================================================================
 echo  Done.
-if /I "%KIND%"=="app" echo  Run it:  "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
-if /I "%KIND%"=="cli" echo  Try it:  "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" --help
-if /I "%KIND%"=="all" echo  App:     "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
-if /I "%KIND%"=="all" echo  CLI:     "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" --help
+rem A program's path is printed only when there is a program there: a path to a file that was
+rem never built is something to double-click and get "Windows cannot find ..." from.
+if /I "%KIND%"=="app" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "Run it:  " ""
+if /I "%KIND%"=="cli" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "Try it:  " " --help"
+if /I "%KIND%"=="all" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "App:     " ""
+if /I "%KIND%"=="all" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "CLI:     " " --help"
 if /I "%KIND%"=="test" echo  The tests passed.
 if /I "%KIND%"=="check" echo  Every prerequisite is present.
 echo  Log:     %LOG%

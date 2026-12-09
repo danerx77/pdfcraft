@@ -108,6 +108,11 @@ It runs with the Command Prompt's own tools only (no PowerShell), so a machine w
 Windows can start it. If Windows Defender's "controlled folder access" blocks the build folder,
 it says so, with the folder to allow.
 
+The summary prints the program's path only once the program is there, with its size and the time it
+was written, so a copy left over from an earlier build is told apart from the one this run wrote,
+and a run that built nothing says so instead of offering a file to click. `--run` starts the app
+only after it has been built.
+
 If `build.bat` itself cannot start (an old Windows without `winget`, or an execution policy that
 blocks scripts), the manual steps are the ones below.
 
@@ -176,6 +181,14 @@ CRAFT_FONTS_DIR=../craft-fonts cargo run --release -p pdfcraft
 ```
 
 ## Errors you are likely to meet
+
+**`Windows cannot find '…\target\release\pdfcraft.exe'. Make sure you typed the name correctly,
+and then try again.` (Windows)** — the program has not been built yet, or that build did not finish:
+the window is Windows' own answer to starting a file that is not there, so it is not something
+`build.bat` printed and not a compiler error. `target\release\pdfcraft.exe` appears only after a
+successful `build.bat` (a debug build's is at `target\debug\pdfcraft.exe`). Run `build.bat`, watch
+for the `Built` step, and read `build-log.txt` if a step said `FAILED`. The summary avoids the
+confusion by printing the path only when the file exists, with its size and time.
 
 **`error: linker 'link.exe' not found` (Windows)** — the Visual Studio C++ workload is not
 installed, or the build runs outside a "Developer Command Prompt". Run `build.bat`, which finds
