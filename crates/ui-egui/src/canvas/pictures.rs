@@ -151,12 +151,6 @@ impl<'a> DocPages<'a> {
         }
     }
 
-    /// The document these pages belong to.
-    #[must_use]
-    pub fn doc(&self) -> DocId {
-        self.id
-    }
-
     /// The revisions the pictures are stamped with, if the caller asked for versioned pictures.
     #[must_use]
     pub fn revision_source(&self) -> Option<&'a PageRevisions> {
