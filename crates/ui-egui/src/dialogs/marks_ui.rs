@@ -1766,16 +1766,18 @@ impl PdfCraftApp {
                             return;
                         }
                         let mut kept = HeaderFooterRemembered::list(app.marks_settings.as_deref());
-                        for (name, values) in imported {
-                            match kept.iter_mut().find(|(saved, _)| *saved == name) {
+                        let read = imported.len();
+                        for (saved, values) in imported {
+                            match kept.iter_mut().find(|(name, _)| *name == saved) {
                                 Some(entry) => entry.1 = values,
-                                None => kept.push((name, values)),
+                                None => kept.push((saved, values)),
                             }
                         }
                         app.marks_settings = Some(HeaderFooterRemembered::store(&kept));
                         app.save_settings();
                         app.refresh_marks_settings(kind);
-                        app.notify_fmt("Read {n} settings from {name}", &[("n", &kept.len().to_string()), ("name", &name)]);
+                        let read = read.to_string();
+                        app.notify_fmt("Read {n} settings from {name}", &[("n", &read), ("name", &name)]);
                     }
                     Ok(None) => {}
                     Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
@@ -1791,7 +1793,7 @@ impl PdfCraftApp {
         }
         // Insert Page Number and Insert Date: the row's own two buttons. The settings row's asks are
         // not insertions, and no other button of the dialog inserts anything.
-        if let Some(action) = action.as_deref().filter(|action| matches!(*action, "insert.page" | "insert.date")) {
+        if let Some(action) = action.as_deref().filter(|action| *action == "insert.page" || *action == "insert.date") {
             let (formats, key): (&[&str], _) = if action == "insert.page" { (&PAGE_FORMATS, "page_format") } else { (&DATE_FORMATS, "date_format") };
             let format = fields.text(key).and_then(|k| k.parse::<usize>().ok()).and_then(|k| formats.get(k));
             let focused = fields.int("hf.focused").map_or(0, |k| k.clamp(0, 5));
