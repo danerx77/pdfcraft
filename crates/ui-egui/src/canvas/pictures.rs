@@ -157,6 +157,12 @@ impl<'a> DocPages<'a> {
         self.id
     }
 
+    /// The revisions the pictures are stamped with, if the caller asked for versioned pictures.
+    #[must_use]
+    pub fn revision_source(&self) -> Option<&'a PageRevisions> {
+        self.revisions
+    }
+
     /// Shows the pages turned by the view's rotation (degrees clockwise).
     #[must_use]
     pub fn rotated(mut self, degrees: u16) -> Self {
@@ -310,9 +316,11 @@ impl<'a> TabPages<'a> {
 
 impl PageSource for TabPages<'_> {
     fn page_revision(&self, page: usize) -> Option<PageRevision> {
-        // The grid stamps its pictures by document, so a page here is the tab's own document.
+        // The grid stamps its pictures by the document's generation and the page's, so a page here
+        // is asked of the tab's own document under its own number.
         let shown = *self.shown.get(page)?;
-        Some(PageRevision { document: self.pages.doc(), page: shown })
+        let (document, page) = self.pages.revision_source()?.of(shown);
+        Some(PageRevision { document, page })
     }
 
     fn page_count(&self) -> usize {

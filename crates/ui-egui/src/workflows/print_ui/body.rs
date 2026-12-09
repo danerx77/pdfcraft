@@ -90,7 +90,7 @@ fn edited_preset(mut pd: PresetDraft, f: &DialogFields, edited: &[String]) -> Pr
         if on(&id("scale"))
             && let Some(v) = f.number(&id("scale")).filter(|n| n.is_finite())
         {
-            rule.scale = v.clamp(CUSTOM_SCALE.0, CUSTOM_SCALE.1);
+            rule.scale = v.clamp(*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
         }
     }
     pd
@@ -428,7 +428,7 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
                 ("custom".to_owned(), lbl(tl!("Custom scale"))),
             ];
             params.push(choice(&id("size"), row_label(tl!("Size:")), sizings.to_vec(), &rule.size));
-            let scale = number(&id("scale"), row_label(tl!("Scale:")), CUSTOM_SCALE, rule.scale, 1.0, 0, UnitKind::Percent);
+            let scale = number(&id("scale"), row_label(tl!("Scale:")), (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end()), rule.scale, 1.0, 0, UnitKind::Percent);
             params.push(scale.enabled_when(id("size"), "custom"));
             let colors = [
                 (BASE.to_owned(), lbl(tl!("As the preset"))),
@@ -495,6 +495,7 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
         ("custom".to_owned(), row_label(tl!("Custom scale:"))),
     ];
     params.push(size(radio("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size))));
+    // The dialog's field takes a (low, high) pair; `CUSTOM_SCALE` is the range both rows share.
     let scale = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
     params.push(size(
         number("custom_scale", lbl(tl!("Custom scale")), scale, d.custom_scale, 1.0, 0, UnitKind::Percent).enabled_when("size", "custom"),

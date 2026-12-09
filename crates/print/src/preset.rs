@@ -16,7 +16,7 @@
 use crate::range::{Subset, select_pages};
 use crate::settings::{Orientation, PAPERS, Raster};
 use crate::spool::Duplex;
-use crate::{Binding, BookletSubset, Content, Layout, MAX_CREEP, MAX_GRID, PageOrder, Settings, SizeMode};
+use crate::{Binding, BookletSubset, Content, Layout, PageOrder, Settings, SizeMode};
 
 /// The base groups a preset can set, each left out when it is the dialog's own value (`None`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -345,9 +345,9 @@ mod json {
 
     use super::*;
     use crate::names;
-    // The types the JSON maps, spelled out rather than left to `use super::*`: the glob brings in
-    // what this module makes public, and `Binding`, the limits and `Layout` are not its own names.
-    use crate::{Binding, Layout, MAX_CREEP, MAX_GRID, PageOrder};
+    // What the JSON maps, spelled out rather than left to `use super::*`: the glob brings in what
+    // this module makes public, and these are names the module imports.
+    use crate::{BookletSubset, MAX_CREEP, MAX_GRID, PageOrder, SaveSize};
 
     fn opt<T: Into<serde_json::Value>>(v: Option<T>) -> serde_json::Value {
         v.map_or(serde_json::Value::Null, Into::into)

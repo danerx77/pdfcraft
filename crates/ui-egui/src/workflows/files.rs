@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use craft::behavior::Selection;
 use craft::docpath::names::{is_plain_file_name, safe_file_stem};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::ui::contract::OsFile;

@@ -200,7 +200,7 @@ impl HeaderFooterRemembered {
     pub fn into_header_footer(&self) -> HeaderFooter {
         let mut hf = HeaderFooter::default();
         for (slot, text) in hf.text.iter_mut().zip(&self.text) {
-            *text = text.clone();
+            slot.clone_from(text);
         }
         hf.font = match self.font.as_str() {
             "times" => FontFamily::Times,

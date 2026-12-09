@@ -1073,7 +1073,7 @@ impl PdfCraftApp {
     }
 
     /// The File ▸ Open request: [`Self::open_filters`], one `filter` per type.
-    fn open_request() -> PickRequest {
+    pub(crate) fn open_request() -> PickRequest {
         Self::open_filters().iter().fold(PickRequest::open_many("document"), |request, filter| {
             let extensions: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
             request.filter(&filter.name, &extensions)

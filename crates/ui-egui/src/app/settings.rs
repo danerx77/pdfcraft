@@ -781,7 +781,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let session = Session { last_session: root.get("last_session").and_then(session_text) };
 
     let marks = {
-        let mut r = Reader::new(&root, Marks::KEY, &mut errors);
+        let r = Reader::new(&root, Marks::KEY, &mut errors);
         Marks { header_footer: r.text("header_footer") }
     };
 

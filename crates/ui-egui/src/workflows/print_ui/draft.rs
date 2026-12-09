@@ -629,7 +629,13 @@ impl PrintDraft {
         match self.handling {
             Handling::Size => print::Layout::Size(self.size),
             Handling::Multiple => {
-                let grid = if self.custom_grid { print::Layout::grid(self.cols, self.rows) } else { print::Layout::multiple(self.per_sheet) };
+                // A custom grid is `grid`'s answer, which is `None` for a grid the dialog cannot
+                // lay out; a predefined count is always a layout.
+                let grid = if self.custom_grid {
+                    print::Layout::grid(self.cols, self.rows)
+                } else {
+                    Some(print::Layout::multiple(self.per_sheet))
+                };
                 match grid {
                     Some(print::Layout::Multiple { cols, rows, per_sheet, custom, .. }) => print::Layout::Multiple {
                         cols,
@@ -641,7 +647,7 @@ impl PrintDraft {
                         custom,
                     },
                     // The settings row refuses a grid it can't lay out; a preset of it saves the count.
-                    _ => print::Layout::multiple(self.per_sheet).unwrap_or(print::Layout::Size(self.size)),
+                    _ => print::Layout::multiple(self.per_sheet),
                 }
             }
             Handling::Booklet => print::Layout::Booklet { subset: self.booklet_subset, binding: self.binding, creep: self.creep },

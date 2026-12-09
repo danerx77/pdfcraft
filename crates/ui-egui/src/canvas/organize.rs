@@ -239,10 +239,10 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
     };
     let mut picked = None;
     Bar::new(tl!("Open files"), BarKind::Tool).show(ui, |ui, _| {
-        for (at, name) in names.iter().enumerate() {
-            // The file's name, and its own × beside it: two small buttons, so the tab reads as a
-            // tab and the × is a target of its own.
-            let label = Button::new(name.as_str()).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
+        for (at, name) in names.into_iter().enumerate() {
+            // The file's name, and its own × beside it: two buttons, so the tab reads as a tab
+            // and the × is a target of its own.
+            let label = Button::new(name).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
             if label.show(ui).clicked() {
                 picked = Some(TabPick::Show(at));
             }
@@ -259,6 +259,16 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
         }
     });
     picked
+}
+
+/// What a click on Organize's tab strip asked for.
+enum TabPick {
+    /// Bring tab `at` to the front.
+    Show(usize),
+    /// Add a file as a tab.
+    Add,
+    /// Close tab `at`.
+    Close(usize),
 }
 
 /// Bring tab `at` to the front. The bar's actions and the page commands stay this document's, so
