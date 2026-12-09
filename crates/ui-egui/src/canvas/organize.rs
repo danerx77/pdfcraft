@@ -239,10 +239,12 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
     };
     let mut picked = None;
     Bar::new(tl!("Open files"), BarKind::Tool).show(ui, |ui, _| {
-        for (at, name) in names.into_iter().enumerate() {
+        // The bar redraws from this closure, so each tab's name is given to `Button` as its own
+        // owned label rather than taken out of the list.
+        for (at, name) in names.iter().enumerate() {
             // The file's name, and its own × beside it: two buttons, so the tab reads as a tab
             // and the × is a target of its own.
-            let label = Button::new(name).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
+            let label = Button::new(name.clone()).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
             if label.show(ui).clicked() {
                 picked = Some(TabPick::Show(at));
             }
