@@ -27,7 +27,7 @@ use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
-use egui::{Color32, CornerRadius, Rect, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, pos2, vec2};
 use pdfcraft_engine::{Backdrop, Background, DocId, Edit, FontFamily, HeaderFooter, MarkKind, Watermark};
 
 use super::marks_picture::{FileKey, Glass, Layer, PICTURE_SIDE, Picture, PictureMark, Rendered};
@@ -1460,6 +1460,27 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
         let s = (f64::from(r.width()) / page_w) as f32;
         match kind {
             MarkKind::HeaderFooter => {
+                // The page sample shows where the header and footer stand: a dashed line at each
+                // margin, as production's dialog draws the guides over its page.
+                let guide = egui::Stroke::new(1.0, Color32::from_gray(168));
+                let dash = |p: &egui::Painter, a: Pos2, b: Pos2| {
+                    let along = b - a;
+                    let len = along.length();
+                    if len <= 0.0 {
+                        return;
+                    }
+                    let step = along / len;
+                    let mut at = 0.0;
+                    while at < len {
+                        let end = (at + 4.0).min(len);
+                        p.line_segment([a + step * at, a + step * end], guide);
+                        at += 7.0;
+                    }
+                };
+                let top = r.top() + hf.margins[0] as f32 * s;
+                let bottom = r.bottom() - hf.margins[1] as f32 * s;
+                dash(p, pos2(r.left(), top), pos2(r.right(), top));
+                dash(p, pos2(r.left(), bottom), pos2(r.right(), bottom));
                 if hf.shrink {
                     // The band the page content shrinks into, centred across.
                     let (top, bottom) = hf.bands();
