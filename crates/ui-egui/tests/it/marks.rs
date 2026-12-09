@@ -198,6 +198,41 @@ fn header_and_footer_choices_are_remembered_across_a_restart() {
     assert_eq!(app.marks_draft.hf, pdfcraft_engine::HeaderFooter::default());
 }
 
+/// The numbering format and the box Insert Page Number types into are the dialog's own choices,
+/// so a restart starts from them: picking "Page 1 of n" for the footer once, then choosing it
+/// again, must not need the pick and the box clicked a second time.
+#[test]
+fn the_page_number_format_and_its_box_come_back_after_a_restart() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    // The right footer box, then the "Page 1 of n" format.
+    h.get_by_label(BOX_LABELS[5]).click();
+    h.steps(2);
+    set_field(&mut h, MarkKind::HeaderFooter, "page_format", json!(4));
+    h.get_by_label("Insert Page Number").click();
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.5"), Some("<<Page 1 of n>>"));
+    h.get_by_label("Cancel").click();
+    h.steps(3);
+    let snapshot = h.state().settings_snapshot();
+    let saved = toml::to_string(&snapshot).unwrap();
+    let reloaded: pdfcraft_ui_egui::settings::PdfCraftSettings = toml::from_str(&saved).unwrap();
+    let mut app = fresh_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    app.apply_settings(&reloaded);
+    assert_eq!(app.marks_draft.page_format, 4, "the format is kept: {saved}");
+    assert_eq!(app.marks_draft.focused_box, 5, "and the box it goes in");
+    // The next dialog starts from them: Insert Page Number needs no second pick. Its fields carry
+    // the draft's choices, as the dialog the user opens is built from them.
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+    assert!(app.execute(&ctx, "edit.header_footer"));
+    let draft = &app.marks_draft;
+    assert_eq!(draft.page_format, 4, "the dialog's list starts on the kept format");
+    assert_eq!(draft.focused_box, 5, "and the kept box has the focus for inserting");
+}
+
 #[test]
 fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     let mut h = harness();
