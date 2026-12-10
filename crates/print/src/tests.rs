@@ -1271,7 +1271,7 @@ fn an_a2_page_prints_fitted_on_a3_paper() {
     let scale = sheets[0].placed[0].matrix.0[0];
     assert!(scale < 1.0 && scale > 0.6, "A2 shrinks onto A3, not to nothing: {scale}");
     // Actual size keeps 100%: the sheet cuts the A2 page's edges, as the dialog says it will.
-    let actual = Settings { layout: Layout::Size(SizeMode::Actual), ..s };
+    let actual = Settings { layout: Layout::Size(SizeMode::Actual), ..s.clone() };
     assert_eq!(layout(&[a2], &actual).unwrap()[0].placed[0].matrix.0[0], 1.0);
     // A page smaller than the sheet is not blown up by Shrink.
     let a4 = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
