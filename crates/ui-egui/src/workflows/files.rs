@@ -459,8 +459,9 @@ impl PdfCraftApp {
     /// Move (or, with `copy`, duplicate) `pages` of `from` into `to` before its page `at`: one
     /// undoable step in each document, the pages read from the source's bytes as they are now.
     ///
-    /// A move takes the pages out of `from`, which is a change to that file: its tab keeps them
-    /// off, so the two grids never show the same page twice.
+    /// A move takes the pages out of `from`, which is a change to that file: the pages are gone
+    /// from it, so its tab shows the rest as the document has them, and the two grids never show
+    /// the same page twice.
     pub fn organize_move(&mut self, ctx: &egui::Context, from: DocId, to: DocId, pages: Vec<usize>, at: usize, copy: bool) {
         if from == to {
             if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
@@ -491,20 +492,10 @@ impl PdfCraftApp {
         }
         if !copy {
             // The pages leave the file they came from: one undoable step in it, taken while that
-            // file's tab is the one the app edits, so its own undo lists the step.
-            let stripped = self.org_edit(ctx, from, Edit::DeletePages { pages: pages.clone() });
-            for view in &mut self.views {
-                view.organize_files.took(from, &pages);
-                // The move shifted the pages after them down; the destination gained pages only
-                // when the move went through.
-                if stripped {
-                    view.organize_files.came(to, at, pages.len());
-                }
-            }
-        } else {
-            for view in &mut self.views {
-                view.organize_files.came(to, at, pages.len());
-            }
+            // file's tab is the one the app edits, so its own undo lists the step. No tab keeps a
+            // record of it: the file no longer has the pages, so its grid shows the rest as they
+            // are, and the tab of the file they came into shows the whole of it.
+            self.org_edit(ctx, from, Edit::DeletePages { pages: pages.clone() });
         }
         let landed = (at..at + pages.len()).collect::<Vec<_>>();
         if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
@@ -552,13 +543,6 @@ impl PdfCraftApp {
                         ctx,
                         Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
                     ) {
-                        // A page inserted ahead of one another file took moves it along: the
-                        // tab's record of what it hides follows the new page indices.
-                        for _ in 0..pages {
-                            for view in &mut self.views {
-                                view.organize_files.inserted(id, at);
-                            }
-                        }
                         at = at.saturating_add(pages);
                     }
                 }

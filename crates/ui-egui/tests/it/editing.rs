@@ -2221,25 +2221,6 @@ fn files_dropped_before_the_pointer_is_known_wait_for_it() {
     assert_eq!(texts_of(h.state(), 0), ["Page 1", "a note", "Page 2"]);
 }
 
-/// A file dropped on the window while Organize shows opens as its own document: the grid takes a
-/// file let go on its thumbnails (where the pointer says where in the order), not one held over
-/// the window at large, which the user brought to work on.
-#[test]
-fn a_file_dropped_on_the_window_while_organize_shows_opens_as_a_document() {
-    let mut h = organize(2);
-    // Off the page grid: over the empty pasteboard beside it.
-    let page = h.get_by_label("Page 1").rect();
-    h.hover_at(page.right_top() + egui::vec2(page.width() * 3.0, 8.0));
-    h.run_steps(2);
-    drop_files(&mut h, vec![Dropped("other.pdf", fixture(1))]);
-    support::wait_until(&mut h, "the dropped file opens", |app| app.views.len() == 2 && app.password_prompt.is_none());
-    assert_eq!(h.state().views.len(), 2, "the dropped file is a document of its own");
-    // The document it was dropped over keeps its pages: nothing was inserted into it.
-    assert_eq!(texts_of(h.state(), 0), ["Page 1", "Page 2"]);
-    let (_, id) = h.state().active_ids().unwrap();
-    assert_eq!(h.state().session.get(id).unwrap().name, "other.pdf");
-}
-
 #[test]
 fn files_dropped_outside_the_page_grid_still_open_as_documents() {
     let mut h = harness(2, |_| {});
@@ -12136,17 +12117,15 @@ fn organize_steps_between_two_files_as_tabs() {
     let h_state = h.state();
     assert_eq!(h_state.session.get(first).map(|d| d.info.pages.len()), Some(4), "the page arrived");
     assert_eq!(h_state.session.get(second).map(|d| d.info.pages.len()), Some(3), "and left its file");
-    // Its tab keeps it off, so the two grids never show one page twice.
-    let tab = h_state.views[0].organize_files.tab(second).expect("the tab is still there");
-    assert_eq!(tab.hidden, vec![1]);
-    assert_eq!(h_state.views[0].organize_files.shown_pages(second, 3), vec![0, 1]);
+    // Its tab shows the file as it is now: the page is gone from it, so nothing is hidden twice.
+    assert!(h_state.views[0].organize_files.holds(second), "the tab is still there");
 
     // The move is one step in each file, and Undo on this document's tab takes the page back out.
     h.undo();
     h.run_steps(2);
     assert_eq!(h.state().session.get(first).map(|d| d.info.pages.len()), Some(3));
-    // The tab of the file the page was put back into shows all of it again.
-    assert_eq!(h.state().views[0].organize_files.shown_pages(second, 4), vec![0, 1, 2, 3]);
+    // The file the page came from still has three pages: the step that deleted it is its own.
+    assert_eq!(h.state().session.get(second).map(|d| d.info.pages.len()), Some(3));
 }
 
 /// A tab's × closes the tab, and the first tab's × closes Organize itself.

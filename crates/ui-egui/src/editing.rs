@@ -431,14 +431,6 @@ impl PdfCraftApp {
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
-                // A step taken back or redone changes the page count the strip recorded: a page
-                // move between files that was undone has the page back where it came from, so the
-                // tab shows the whole file rather than keep hiding a page that is there again.
-                if self.views.get(i).is_some_and(|v| v.organize) {
-                    for view in &mut self.views {
-                        view.organize_files.showed_all(id);
-                    }
-                }
                 if let Some(doc) = self.session.get(id)
                     && let Some(view) = self.views.get_mut(i)
                 {

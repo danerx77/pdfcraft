@@ -685,7 +685,8 @@ mod tests {
         assert_eq!(parts[1].settings.pages, [1, 0]);
     }
 
-    /// A custom paper the dialog keeps is found by name; an unknown one leaves the base's paper.
+    /// A custom paper the dialog keeps is found by name; an unknown one leaves the base's paper —
+    /// the preset's own A4, which `over_base` laid over it before the rule could not name one.
     #[test]
     fn a_preset_names_standard_and_custom_papers() {
         let customs = [("Label 4×6".to_string(), (288.0, 432.0))];
@@ -694,7 +695,12 @@ mod tests {
         assert_eq!(parts[1].settings.paper, (288.0, 432.0));
         let p = preset(vec![rule(Some("1"), |r| r.paper = Some("Gone".into()))]);
         let parts = p.apply(&base(2), 2, &labels(2)).unwrap();
-        assert_eq!(parts[1].settings.paper, PAPERS[0].1, "the base's paper");
+        assert_eq!(parts[1].settings.paper, PAPERS[4].1, "A4, the preset's own paper");
+        // With no paper of its own the preset leaves the job's, which is the dialog's.
+        let mut bare = preset(Vec::new());
+        bare.paper = None;
+        let parts = bare.apply(&base(2), 2, &labels(2)).unwrap();
+        assert_eq!(parts[0].settings.paper, PAPERS[0].1, "the job's paper");
     }
 
     /// A saved preset reads back as it was written, rules included, and a value this build can't

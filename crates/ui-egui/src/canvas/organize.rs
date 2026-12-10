@@ -118,7 +118,6 @@ pub(crate) fn organize_move_within(view: &mut DocView, pages: &[usize], at: usiz
     if at == first {
         return;
     }
-    view.organize_files.reordered(view.id, &pages, at);
     view.session.pending_edit = Some(Edit::MovePages { pages, to: at });
 }
 
@@ -140,7 +139,6 @@ fn commit_reorder(view: &mut DocView, mut pages: Vec<usize>, to: usize, copy: bo
     if contiguous && to == first {
         return;
     }
-    view.organize_files.reordered(view.id, &pages, to);
     view.session.pending_edit = Some(Edit::MovePages { pages, to });
     view.selected = Selection::new((to..to + count).collect(), Some(to), Some(to));
 }
@@ -173,9 +171,9 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
 /// belong to its own tab, which is where that file's Organize is.
 fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
     let count = doc.info.pages.len();
-    let hidden = view.organize_files.tab(doc.id).map(|f| f.hidden.clone()).unwrap_or_default();
-    let pages = super::pictures::TabPages::new(cx.session, doc.id, &hidden, count);
-    let shown = view.organize_files.shown_pages(doc.id, count);
+    // The tab shows the file whole: a page that left it was deleted from it, so the document is
+    // the only record of which pages there are.
+    let pages = super::pictures::TabPages::new(cx.session, doc.id);
     Text::new(tl!("Double-click a page to copy it into this file.")).show(cx.ui);
     let mut picked = Selection::new(Vec::new(), None, None);
     let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked, 0, DataColor::new(egui::Color32::WHITE))
@@ -191,9 +189,9 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut 
         // One page, or the run selected, goes to the end of this document; a double-click is the
         // whole gesture, so an accidental drag never moves pages between files.
         if let ThumbnailEvent::Activate(page) = event
-            && let Some(page) = shown.get(page).copied()
+            && page < count
         {
-            let mut pages = picked.items.iter().filter_map(|k| shown.get(*k).copied()).collect::<Vec<_>>();
+            let mut pages = picked.items.iter().copied().filter(|k| *k < count).collect::<Vec<_>>();
             if !pages.contains(&page) {
                 pages.push(page);
             }

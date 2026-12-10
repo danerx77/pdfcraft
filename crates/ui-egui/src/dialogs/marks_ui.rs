@@ -160,6 +160,10 @@ fn pages_phrase(pages: &[usize], one: &str, many: &str) -> String {
     crate::i18n::fmt(template, &[("pages", &parts.join(", "))])
 }
 
+/// The Header and Footer dialog's boxes, left header first and right footer last: what Insert
+/// Page Number and Insert Date type into, and what the remembered settings keep the focused one of.
+pub const FOCUSED_BOXES: usize = 6;
+
 /// The Header and Footer dialog's choices as the settings file keeps them (#8554): every value of
 /// [`HeaderFooter`] except the pages it goes on, which each job decides. Serialized by hand as a
 /// small JSON object with names where the engine uses enums, so a saved preference reads like the
@@ -248,7 +252,9 @@ impl HeaderFooterRemembered {
         if self.date_format < DATE_FORMATS.len() {
             draft.date_format = self.date_format;
         }
-        if self.focused_box < 6 {
+        // The dialog has six boxes, numbered 0 to 5: the last one is a pick like any other, so the
+        // bound is the count, not the last index (the sixth footer box never came back, #8554).
+        if self.focused_box < FOCUSED_BOXES {
             draft.focused_box = self.focused_box;
         }
     }

@@ -7,13 +7,15 @@
 //! command already refer to (the selection, the page box, Save pages), so closing it closes
 //! Organize.
 //!
-//! A page that goes to another file is taken out of this one, so a tab shows the document's pages
-//! minus the ones another file has taken. That is what [`OrganizeFile::hidden`] records, and why
-//! every edit that changes a document's order or count has to tell the strip: [`OrganizeFiles`]
-//! would otherwise keep hiding the wrong pages after an ordinary drag.
+//! A tab shows its document as it is, whole. A page moved into another file leaves this one (the
+//! move deletes it), so there is nothing to remember here: the document itself is the record. An
+//! earlier version kept the tab of the file a page left hiding that page, which hid it twice — it
+//! was gone from the file and the tab still subtracted it — so the grid showed fewer pages than the
+//! file had. The strip is therefore only a list of which documents are shown and which is in
+//! front; every page number it hands to the grid is the document's own.
 //!
-//! This module holds the state and the page arithmetic with no widgets in it, so the rules are
-//! testable without a frame; `organize` draws it.
+//! This module holds the state with no widgets in it, so the rules are testable without a frame;
+//! `organize` draws it.
 
 use pdfcraft_engine::DocId;
 
@@ -24,21 +26,13 @@ pub struct OrganizeFile {
     pub doc: DocId,
     /// Its name as the tab shows it (the document's title, `doc.pdf`).
     pub name: String,
-    /// The pages another file has taken, which this tab does not show. Ascending.
-    pub hidden: Vec<usize>,
 }
 
 impl OrganizeFile {
-    /// A tab for `doc` showing all of it.
+    /// A tab for `doc`.
     #[must_use]
     pub fn new(doc: DocId, name: impl Into<String>) -> Self {
-        Self { doc, name: name.into(), hidden: Vec::new() }
-    }
-
-    /// How many of the document's `pages` pages the tab shows.
-    #[must_use]
-    pub fn shown(&self, pages: usize) -> usize {
-        pages.saturating_sub(self.hidden.len())
+        Self { doc, name: name.into() }
     }
 }
 
@@ -155,99 +149,6 @@ impl OrganizeFiles {
         self.active = at.saturating_sub(1).min(self.files.len().saturating_sub(1));
         true
     }
-
-    /// The pages of `doc` its tab shows, out of the document's indices `pages` (ascending): the
-    /// ones no other file has taken.
-    #[must_use]
-    pub fn pages_shown(&self, doc: DocId, pages: &[usize]) -> Vec<usize> {
-        match self.tab(doc) {
-            Some(f) if !f.hidden.is_empty() => pages.iter().copied().filter(|p| !f.hidden.contains(p)).collect(),
-            _ => pages.to_vec(),
-        }
-    }
-
-    /// The indices of the pages the tab of `doc` shows, for a document of `count` pages.
-    #[must_use]
-    pub fn shown_pages(&self, doc: DocId, count: usize) -> Vec<usize> {
-        let all: Vec<usize> = (0..count).collect();
-        self.pages_shown(doc, &all)
-    }
-
-    /// Note that `pages` of `from` left it, into another document: they fall out of its record,
-    /// and the pages after them move down to their new indices.
-    pub fn took(&mut self, from: DocId, pages: &[usize]) {
-        let Some(tab) = self.files.iter_mut().find(|f| f.doc == from) else { return };
-        if pages.is_empty() {
-            return;
-        }
-        // Only pages the tab showed go away (the grid offers no others), so no hidden index is
-        // among them. The indices the moved pages held become the ones behind them, shifted down
-        // by what left, so every page the tab hides keeps hiding the same page.
-        tab.hidden = tab.hidden.iter().map(|p| p - pages.iter().filter(|d| *d < p).count()).collect();
-        tab.hidden.sort_unstable();
-        tab.hidden.dedup();
-    }
-
-    /// Note that `pages` pages came into `to` at page `at`: what its tab hides after that point
-    /// moves with them.
-    pub fn came(&mut self, to: DocId, at: usize, pages: usize) {
-        let Some(tab) = self.files.iter_mut().find(|f| f.doc == to) else { return };
-        for p in &mut tab.hidden {
-            if *p >= at {
-                *p += pages;
-            }
-        }
-    }
-
-    /// A page inserted at `at` in `doc`: every hidden page after it moves up one.
-    pub fn inserted(&mut self, doc: DocId, at: usize) {
-        let Some(tab) = self.files.iter_mut().find(|f| f.doc == doc) else { return };
-        for p in &mut tab.hidden {
-            if *p >= at {
-                *p += 1;
-            }
-        }
-    }
-
-    /// Throw the record of what `doc`'s tab hides away: what a file shows once the move that took
-    /// pages from it has been undone again (the viewer does not see undos, so the tab goes back to
-    /// showing the whole file, which is never wrong).
-    pub fn showed_all(&mut self, doc: DocId) {
-        if let Some(tab) = self.files.iter_mut().find(|f| f.doc == doc) {
-            tab.hidden.clear();
-        }
-    }
-
-    /// Pages `deleted` in `doc` fall out of its record, and the pages after them move down.
-    pub fn deleted(&mut self, doc: DocId, deleted: &[usize]) {
-        let Some(tab) = self.files.iter_mut().find(|f| f.doc == doc) else { return };
-        if deleted.is_empty() {
-            return;
-        }
-        tab.hidden = tab.hidden.iter().filter(|p| !deleted.contains(p)).map(|p| p - deleted.iter().filter(|d| *d < p).count()).collect();
-        tab.hidden.sort_unstable();
-        tab.hidden.dedup();
-    }
-
-    /// Pages `pages` (ascending) moved inside `doc` to gap `to`: what the tab hides follows the
-    /// pages around it.
-    pub fn reordered(&mut self, doc: DocId, pages: &[usize], to: usize) {
-        let Some(tab) = self.files.iter_mut().find(|f| f.doc == doc) else { return };
-        let Some(first) = pages.first().copied() else { return };
-        let count = pages.len();
-        if tab.hidden.is_empty() || (first == to) {
-            return;
-        }
-        for p in &mut tab.hidden {
-            if to < first && *p >= to && *p < first {
-                *p += count;
-            } else if to > first && *p > first && *p < to {
-                *p -= count;
-            }
-        }
-        tab.hidden.sort_unstable();
-        tab.hidden.dedup();
-    }
 }
 
 #[cfg(test)]
@@ -327,65 +228,22 @@ mod tests {
         assert_eq!(files.shown(), Some(first));
     }
 
+    /// The tab of a file a page left shows the file as it is: the move deleted the page, so the
+    /// tab has nothing to hide and the grid numbers the pages the document has. Hiding it here as
+    /// well made the page count drop twice (#8554).
     #[test]
-    fn taking_pages_out_of_a_file_leaves_the_rest_where_they_are() {
+    fn a_tab_shows_the_pages_its_file_has_after_a_move_away() {
         let (_session, first, second) = two_documents();
         let mut files = OrganizeFiles::default();
         files.sync(first, "first.pdf", &open(first, second));
-        files.took(first, &[1]);
-        assert_eq!(files.pages_shown(first, &[0, 1, 2]), vec![0, 2]);
-        assert_eq!(files.tab(first).map(|f| f.shown(2)), Some(1), "a tab counts what it shows");
-        assert_eq!(files.pages_shown(second, &[0, 1, 2]), vec![0, 1, 2], "the destination shows everything");
-        // Two pages at once, the first and the last.
-        files.took(second, &[0, 2]);
-        assert_eq!(files.pages_shown(second, &[0, 1, 2]), vec![1]);
-    }
-
-    #[test]
-    fn pages_that_come_into_a_file_shift_what_its_tab_hides() {
-        let (_session, first, second) = two_documents();
-        let mut files = OrganizeFiles::default();
+        // Page 2 went into the other file: the source is three pages fewer on … it is two now,
+        // and its tab shows exactly those two.
+        let mut session = _session;
+        session.apply(first, pdfcraft_engine::Edit::DeletePages { pages: vec![1] }).expect("the page left");
+        assert_eq!(session.get(first).map(|d| d.info.pages.len()), Some(2));
         files.sync(first, "first.pdf", &open(first, second));
-        // This file gave page 2 away, so it shows 0 and 1.
-        files.took(first, &[2]);
-        // A page comes in at the front: what was hidden is now page 3.
-        files.came(first, 0, 1);
-        assert_eq!(files.pages_shown(first, &[0, 1, 2, 3]), vec![0, 1, 2]);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![3]));
-    }
-
-    #[test]
-    fn a_page_inserted_or_deleted_keeps_the_record_true() {
-        let (_session, first, second) = two_documents();
-        let mut files = OrganizeFiles::default();
-        files.sync(first, "first.pdf", &open(first, second));
-        files.took(first, &[2]);
-        files.inserted(first, 0);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![3]), "pushed up by the insert");
-        files.deleted(first, &[0]);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![2]), "and back down");
-        // A hidden page deleted elsewhere leaves the record of the one still taken alone.
-        files.deleted(first, &[2]);
-        assert!(files.tab(first).map(|f| f.hidden.is_empty()).unwrap_or(false));
-    }
-
-    #[test]
-    fn pages_moved_inside_a_file_carry_the_record_with_them() {
-        let (_session, first, second) = two_documents();
-        let mut files = OrganizeFiles::default();
-        files.sync(first, "first.pdf", &open(first, second));
-        // Page 2 went to another file, so this one shows 0, 1 and 3.
-        files.took(first, &[2]);
-        assert_eq!(files.pages_shown(first, &[0, 1, 2, 3]), vec![0, 1, 3]);
-        // Page 0 moved before page 1 (gap 1 is where it already is, so gap 2): the taken page
-        // keeps its place, still the third.
-        files.reordered(first, &[0], 2);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![2]));
-        // Dragged past it to the end instead: the taken page is the second now, index 1.
-        files.reordered(first, &[1], 4);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![1]));
-        // And a page moved to the front pushes it back up.
-        files.reordered(first, &[3], 0);
-        assert_eq!(files.tab(first).map(|f| f.hidden.clone()), Some(vec![2]));
+        assert_eq!(files.shown(), Some(first));
+        // The tab lists the file whole, and the document is what says how many pages there are.
+        assert_eq!(session.get(first).map(|d| d.info.pages.len()), Some(2), "the tab adds nothing to hide");
     }
 }
