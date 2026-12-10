@@ -4,18 +4,20 @@ rem ============================================================================
 rem  build.bat - build PdfCraft on Windows, checking the prerequisites first and showing errors.
 rem
 rem  It checks Rust, Visual Studio's C++ tools, CMake and Git; offers to install what is missing
-rem  with winget; fetches the OCR models; then builds. Every step says what it is doing and how
+rem  with winget; fetches the OCR models; then builds. It never runs a test: build-test.bat does
+rem  that, with this script's checks, log and window. Every step says what it is doing and how
 rem  long it has been at it, and while a long step runs a line every few seconds shows it is still
 rem  going. All cargo output goes to build-log.txt, and a failure prints the command, its exit code
 rem  and the compiler lines that explain it. The window waits for a key at the end.
 rem
-rem  Usage:  build.bat [app|cli|all|test|check] [--debug|--release] [options]
+rem  Usage:  build.bat [app|cli|all|check] [--debug|--release] [options]
 rem
 rem    app              the desktop app, apps\pdfcraft (default)
 rem    cli              the command-line tool, apps\pdfcraft-cli
 rem    all              app and cli
-rem    test             build and run the tests
 rem    check            check the prerequisites only; build nothing
+rem
+rem  Tests are build-test.bat's job; `build.bat test` still works and says so.
 rem
 rem    --debug          a debug build: faster to compile, slower to run
 rem    --release        a release build (the default)
@@ -98,7 +100,11 @@ goto arg_next
 set "KIND=all"
 goto arg_next
 :arg_test
-set "KIND=test"
+rem Tests have a script of their own; this one only builds. A run that asks for them here is sent
+rem there, so the two never mix and neither silently builds without testing.
+echo  Tests are build-test.bat's job: it runs the same checks, keeps the same log and holds the
+echo  window open, then runs cargo test --workspace. This run builds the app only.
+set "KIND=app"
 goto arg_next
 :arg_check
 set "KIND=check"
@@ -309,7 +315,6 @@ echo     models:         skipped as asked; Scan and OCR will find none.
 :models_done
 
 rem ---- build ----------------------------------------------------------------------------------
-if /I "%KIND%"=="test" goto build_tests
 call :step "Building"
 echo     a first build compiles the crates apps\pdfcraft uses and can take 10-25 minutes. Every 30
 echo     seconds a line appears with the time so far and the last thing cargo said; all of it is in
@@ -320,14 +325,6 @@ if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-
 if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
 if defined FAILED goto summary
 goto built
-:build_tests
-call :step "Building and running the tests"
-echo     the first run compiles the whole workspace and takes a while
-echo     the log has the result of every test binary as it finishes.
-call :run_cargo test --workspace --locked --no-fail-fast
-if defined FAILED goto summary
-goto built
-
 :built
 echo.
 call :step "Built"
@@ -786,7 +783,6 @@ if /I "%KIND%"=="app" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "Run i
 if /I "%KIND%"=="cli" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "Try it:  " " --help"
 if /I "%KIND%"=="all" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "App:     " ""
 if /I "%KIND%"=="all" call :run_line "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "CLI:     " " --help"
-if /I "%KIND%"=="test" echo  The tests passed.
 if /I "%KIND%"=="check" echo  Every prerequisite is present.
 echo  Log:     %LOG%
 echo ==============================================================================
@@ -802,7 +798,6 @@ echo ===========================================================================
 if not exist "%LOG%" goto summary_end
 call :tail "%LOG%" 25
 :summary_end
-if /I "%KIND%"=="test" echo  Fix what the log shows, then run build.bat test again.
 if /I "%KIND%"=="check" echo  Fix what the log shows, then run build.bat check again.
 if /I "%KIND%"=="app" echo  Fix what the log shows, then run build.bat again.
 echo ==============================================================================
@@ -832,12 +827,11 @@ exit /b %EXITCODE%
 echo.
 echo  build.bat - build PdfCraft on Windows, checking the prerequisites first.
 echo.
-echo  Usage: build.bat [app^|cli^|all^|test^|check] [--debug^|--release] [options]
+echo  Usage: build.bat [app^|cli^|all^|check] [--debug^|--release] [options]
 echo.
 echo    app              the desktop app, the default
 echo    cli              the command-line tool, pdfcraft-cli
 echo    all              app and cli
-echo    test             build and run the tests
 echo    check            check the prerequisites only; build nothing
 echo.
 echo    --debug          a debug build: faster to compile, slower to run

@@ -96,13 +96,13 @@ had: 0 when it worked, 1 when it did not, also when Windows itself reported an e
 ```bat
 build.bat                     :: release desktop app (apps\pdfcraft) + OCR models
 build.bat app --debug         :: a debug build, faster to link, slower to run
-build.bat all                 :: app, pdfcraft-cli and the tests
-build.bat test                :: build and run the tests
+build.bat all                 :: app and pdfcraft-cli
 build.bat check               :: prerequisites only, installs nothing
 build.bat --install-deps      :: install missing prerequisites with winget, then build
 build.bat --with-fonts        :: clone craft-fonts beside the repo first (a git clone)
 build.bat --with-i18n         :: clone craft-i18n beside the repo first (a git clone)
 build.bat --run               :: launch target\release\pdfcraft.exe when it is built
+build-test.bat                :: build and run the workspace tests (a script of its own)
 ```
 
 It runs with the Command Prompt's own tools only (no PowerShell), so a machine with a fresh
@@ -279,4 +279,7 @@ Repository-wide, when your change touches what they cover:
 cargo xtask ci        # runs them all: fmt, clippy, tests, i18n report, layers, wasm, licences, parity
 ```
 
-On Windows, `build.bat test` builds and runs the workspace tests with `cargo test`.
+On Windows, `build-test.bat` builds and runs the workspace tests with `cargo test`. It is kept apart
+from `build.bat`, which only builds the app: a build you run to look at a change never spends its
+time on the suite, and a test run says so by being the run you started. Both keep `build-log.txt`.
+(`build.bat test` still starts, but says the tests have their own script and builds the app only.)
