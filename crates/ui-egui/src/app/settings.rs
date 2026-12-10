@@ -60,6 +60,8 @@ pub struct Print {
     pub print_printers: Option<String>,
     /// JSON text: the saved print presets (paper, sizing and the rules that set pages apart).
     pub print_presets: Option<String>,
+    /// Acrobat's "Choose paper source by PDF page size", kept for the next print.
+    pub print_paper_by_page: Option<bool>,
     pub duplex: Option<String>,
     pub grayscale: Option<bool>,
     pub collate: Option<bool>,
@@ -666,6 +668,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             print_paper_overridden: r.bool("print_paper_overridden"),
             print_printers: r.text("print_printers"),
             print_presets: r.text("print_presets"),
+            print_paper_by_page: r.bool("print_paper_by_page"),
             duplex: r.string("duplex"),
             grayscale: r.bool("grayscale"),
             collate: r.bool("collate"),
@@ -784,7 +787,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
 
     let marks = {
         let r = Reader::new(&root, Marks::KEY, &mut errors);
-        Marks { header_footer: r.text("header_footer") }
+        Marks { header_footer: r.text("header_footer"), settings: r.text("settings") }
     };
 
     (PdfCraftSettings { layout, print, marks, behavior, view, comment, signature, dock, recent, hotbar, session }, errors)

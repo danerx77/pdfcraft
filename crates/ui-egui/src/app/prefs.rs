@@ -175,6 +175,7 @@ impl PdfCraftApp {
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
             print_presets: crate::print_ui::presets_to_json(&d.presets).and_then(|v| json_text(&v)),
+            print_paper_by_page: Some(d.paper_by_page),
             duplex: Some(print_names::duplex(d.duplex).to_string()),
             grayscale: Some(d.grayscale),
             collate: Some(d.collate),
@@ -478,6 +479,10 @@ impl PdfCraftApp {
         }
         if let Some(on) = p.grayscale {
             draft.grayscale = on;
+        }
+        // Choose paper source by PDF page size (#8554), kept like the printer it was printed on.
+        if let Some(on) = p.print_paper_by_page {
+            draft.paper_by_page = on;
         }
         if let Some(on) = p.collate {
             draft.collate = on;

@@ -570,7 +570,7 @@ impl PdfCraftApp {
         // the pages no rule takes, and each rule's pages print apart, with their own paper, size,
         // orientation and colour. A print with no preset, or one whose rules took no page, is the
         // single job it always was.
-        let parts = self.print_parts(&settings, labels.len(), &labels)?;
+        let parts = self.print_parts(&settings, labels.len(), &labels, &sizes)?;
         let single = parts.len() == 1;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
@@ -597,7 +597,7 @@ impl PdfCraftApp {
             }
             None => {
                 if !single {
-                    return Err(tl!("A print with templates is sent to a printer; saving it as one file would lose the templates.").to_string());
+                    return Err(tl!("A print with pages set apart is sent to a printer; saving it as one file would lose them.").to_string());
                 }
                 let Some(part) = parts.into_iter().next() else { return Err(tl!("There is no page to print.").to_string()) };
                 let bytes = self.session.print_pdf(id, &part.settings).map_err(|e| e.to_string())?;
@@ -636,17 +636,34 @@ impl PdfCraftApp {
         Ok(jobs)
     }
 
-    /// The print split into parts by the preset chosen in the Templates rows (#8554 (e)). A
-    /// preset that took no page returns the whole print as one part; a range a rule names that the
-    /// document has no page for is an error worded for the person.
-    fn print_parts(&self, settings: &print::Settings, count: usize, labels: &[String]) -> Result<Vec<print::Part>, String> {
-        let Some(preset) = self.print_draft.preset_pick.as_deref().and_then(|n| self.print_draft.preset(n)) else {
-            return Ok(vec![print::Part { label: String::new(), settings: settings.clone(), grayscale: None }]);
-        };
+    /// The print split into parts (#8554 (e)): by the pages marked black and white, by the paper
+    /// each page's size names ("Choose paper source by PDF page size"), by this job's own ranges
+    /// and by the preset chosen in the Saved settings row. A print nothing splits is one part; a
+    /// range a rule names that the document has no page for is an error worded for the person.
+    fn print_parts(
+        &self,
+        settings: &print::Settings,
+        count: usize,
+        labels: &[String],
+        sizes: &[(f64, f64)],
+    ) -> Result<Vec<print::Part>, String> {
+        let whole = || vec![print::Part { label: String::new(), settings: settings.clone(), grayscale: None }];
+        // This job's own first — the pages marked black and white, then a range a row set apart —
+        // because they are what the person just chose; then the paper each page's size names
+        // (Choose paper source by PDF page size), and the preset's rules last, so a page the
+        // dialog set apart stays set apart however the preset was saved.
+        let picked = self.print_draft.preset_pick.as_deref().and_then(|n| self.print_draft.preset(n)).cloned();
+        let mut rules = self.print_draft.own_rules().map(|own| own.rules).unwrap_or_default();
+        rules.extend(self.print_draft.paper_by_page_rules(sizes));
+        rules.extend(picked.iter().flat_map(|p| p.rules.iter().cloned()));
+        if rules.is_empty() {
+            return Ok(whole());
+        }
         let customs = self.print_draft.papers_by_name();
+        let preset = print::Preset { rules, ..picked.unwrap_or_default() };
         // A page range the person typed reads back in their language (#8554).
         let parts = preset.apply_with_papers(settings, count, labels, &customs).map_err(|e| e.said(&crate::i18n::words))?;
-        Ok(if parts.is_empty() { vec![print::Part { label: String::new(), settings: settings.clone(), grayscale: None }] } else { parts })
+        Ok(if parts.is_empty() { whole() } else { parts })
     }
 
     /// What each part is called in the print queue: the document, and the pages the part prints
@@ -975,8 +992,9 @@ mod tests {
         let mut app = PdfCraftApp::for_unit_tests();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         let labels: Vec<String> = (1..=4).map(|i| i.to_string()).collect();
+        let sizes = [(595.0, 842.0); 4];
         let settings = print::Settings { pages: vec![0, 1, 2, 3], ..print::Settings::default() };
-        let one = app.print_parts(&settings, 4, &labels).unwrap();
+        let one = app.print_parts(&settings, 4, &labels, &sizes).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].settings.pages, [0, 1, 2, 3]);
         let preset = print::Preset {
@@ -986,7 +1004,7 @@ mod tests {
         };
         app.print_draft.presets.push(preset);
         app.print_draft.preset_pick = Some("Report".into());
-        let parts = app.print_parts(&settings, 4, &labels).unwrap();
+        let parts = app.print_parts(&settings, 4, &labels, &sizes).unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[1].settings.pages, [1, 2]);
         assert_eq!(parts[1].grayscale, Some(true), "black and white, as the rule says");

@@ -8,8 +8,9 @@ use craft::print::ui::PrintSection;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::text::TextField;
 use craft_ui::layout_components::Row;
-use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
@@ -201,6 +202,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
     sections.push(pages_section(d, sizes.len(), units, has_area));
     sections.push(templates_section(d, sizes));
     sections.push(sizing_section(d));
+    sections.push(own_rules_section(d, sizes));
     sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
     sections.push(advanced_section(d));
     sections
@@ -255,6 +257,12 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
+    // Acrobat's switch: each page prints on the paper its own size names, so a document of mixed
+    // sizes reaches the right tray page by page. A custom paper made for a size is found by it.
+    // The switch stays off without a printer whose papers are known: nothing names the tray then.
+    params.push(check("paper_by_page", lbl(tl!("Choose paper source by PDF page size")), d.paper_by_page).tooltip(lbl(tl!(
+        "Prints each page on the paper of its own size, as Acrobat does: pages of another size go to another tray"
+    ))));
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);
@@ -373,8 +381,9 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
     )
 }
 
-/// The Templates rows (#8554 (e)): the saved presets, the one picked, and the one being saved or
-/// changed with its rules — a page range with a paper, an orientation, a sizing mode and colour.
+/// The remembered settings (#8554 (e)): the saved presets, the one picked, and the one being saved
+/// or changed with its rules — a page range with a paper, an orientation, a sizing mode and
+/// colour. Acrobat calls the same list of named settings the dialog's "Preset".
 pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSection {
     const BASE: &str = "base";
     let mut names: Vec<(String, Label)> = vec![(BASE.into(), lbl(tl!("This job's settings")))];
@@ -428,7 +437,8 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
                 ("custom".to_owned(), lbl(tl!("Custom scale"))),
             ];
             params.push(choice(&id("size"), row_label(tl!("Size:")), sizings.to_vec(), &rule.size));
-            let scale = number(&id("scale"), row_label(tl!("Scale:")), (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end()), rule.scale, 1.0, 0, UnitKind::Percent);
+            let range = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
+            let scale = number(&id("scale"), row_label(tl!("Scale:")), range, rule.scale, 1.0, 0, UnitKind::Percent);
             params.push(scale.enabled_when(id("size"), "custom"));
             let colors = [
                 (BASE.to_owned(), lbl(tl!("As the preset"))),
@@ -480,7 +490,134 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
     }
     // Never folded: the name and rule rows a preset is edited with are added below the buttons,
     // and Save/Cancel close them again.
-    PrintSection::new(lbl(tl!("Templates")), params)
+    PrintSection::new(lbl(tl!("Saved settings")), params)
+}
+
+/// The pages marked black and white: the page the preview shows first, then one button per page,
+/// and the typed range — Acrobat's "Print pages in grayscale", page by page, chosen where the
+/// preview is.
+fn gray_pages_row(d: &PrintDraft, sizes: &[(f64, f64)]) -> Param {
+    // Owned for the row's closure: the draft is what the print reads, not what the row keeps.
+    let count = sizes.len();
+    let marked: Vec<bool> = (0..count).map(|page| d.gray_page(page)).collect();
+    let error = d.gray_error.clone();
+    // The page the preview stands on: marking it is the press the preview cannot take itself.
+    let previewed = d.previewed_page.min(count.saturating_sub(1));
+    Param::custom("own.gray_pages", row_label(tl!("Black and white pages")), move |ui, fields, cx| {
+        let before = fields.text("own.gray_pages.typed").unwrap_or_default().to_owned();
+        let mut typed = before.clone();
+        let mut last = None;
+        Row::new().show(ui, |ui, _| {
+            ui.label(lbl(tl!("Pages that print black and white:")));
+            last = Some(TextField::new(lbl(""), Bind::bound(&mut typed)).placeholder(lbl(tl!("1, 3-5"))).show(ui).response);
+        });
+        if typed != before {
+            fields.set("own.gray_pages.typed", FieldValue::Text(typed));
+            cx.request_action("rules.gray_typed");
+        }
+        // A range that reads to no page of the document is said here, where it was typed.
+        if let Some(error) = &error {
+            ui.label(lbl(error.as_str()));
+        }
+        // The page the preview shows, marked or given back in one press.
+        Row::new().show(ui, |ui, _| {
+            let text = if marked.get(previewed).copied().unwrap_or(false) {
+                lbl(crate::i18n::fmt(tl!("Page {page}: back to colour"), &[("page", &(previewed + 1).to_string())]))
+            } else {
+                lbl(crate::i18n::fmt(tl!("Page {page}: black and white"), &[("page", &(previewed + 1).to_string())]))
+            };
+            let shown = Button::new(text).id_salt("gray-previewed").show(ui);
+            if clicked(&shown) {
+                cx.request_action(&format!("page.gray:{previewed}"));
+            }
+        });
+        // Every page, a press each: marked pages say so, and a press gives the page its colour.
+        for chunk in (0..count).collect::<Vec<_>>().chunks(24) {
+            Row::new().show(ui, |ui, _| {
+                for &page in chunk {
+                    let label = (page + 1).to_string();
+                    let text = lbl(if marked.get(page).copied().unwrap_or(false) { format!("{label} ●") } else { label });
+                    let shown = Button::new(text).id_salt(("gray-page", page)).show(ui);
+                    if clicked(&shown) {
+                        cx.request_action(&format!("page.gray:{page}"));
+                    }
+                }
+            });
+        }
+        last.map_or_else(|| ui.response(), |r| r)
+    })
+    .companions(["own.gray_pages.typed".to_string()])
+    .full_width()
+}
+
+/// The pages that print differently from the dialog's base, this job's own: a typed range with
+/// black and white, another paper, another size or scale — Acrobat's "Print pages in grayscale"
+/// done page by page, shown where the dialog's choices are and applied without a preset.
+pub(super) fn own_rules_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSection {
+    let mut params = vec![gray_pages_row(d, sizes), note(
+        "note.own_rules",
+        tl!("Pages that print apart from the rest: the range as Pages reads it, and the paper, size or colour that sets it apart."),
+    )];
+    for (i, rule) in d.rules.iter().enumerate() {
+        let id = |key: &str| format!("own{i}.{key}");
+        params.push(Param::new(id("pages"), row_label(tl!("Pages:")), ParamKind::text(rule.pages.clone())).hint(lbl(tl!("2-3"))));
+        let mut papers: Vec<(String, Label)> = vec![("base".into(), lbl(tl!("As the dialog")))];
+        papers.extend(d.papers.iter().map(|(name, _)| (name.clone(), lbl(tl!(name)))));
+        papers.extend(d.custom_papers.iter().map(|p| (p.name.clone(), lbl(&p.name))));
+        params.push(choice(&id("paper"), row_label(tl!("Paper:")), papers, &rule.paper));
+        let sizings = [
+            ("base".to_owned(), lbl(tl!("As the dialog"))),
+            ("fit".to_owned(), lbl(tl!("Fit"))),
+            ("actual".to_owned(), lbl(tl!("Actual size"))),
+            ("shrink".to_owned(), lbl(tl!("Shrink oversized pages"))),
+            ("custom".to_owned(), lbl(tl!("Custom scale"))),
+        ];
+        params.push(choice(&id("size"), row_label(tl!("Size:")), sizings.to_vec(), &rule.size));
+        let range = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
+        let scale = number(&id("scale"), row_label(tl!("Scale:")), range, rule.scale, 1.0, 0, UnitKind::Percent);
+        params.push(scale.enabled_when(id("size"), "custom"));
+        let colors = [
+            ("base".to_owned(), lbl(tl!("As the dialog"))),
+            ("color".to_owned(), lbl(tl!("Colour"))),
+            ("gray".to_owned(), lbl(tl!("Black and white"))),
+        ];
+        params.push(choice(&id("color"), row_label(tl!("Colour:")), colors.to_vec(), &rule.color));
+    }
+    params.push(button_row(
+        "own_rules",
+        Label::default(),
+        vec![
+            ("rules.add", lbl(tl!("Print some pages differently…")), true, Some(lbl(tl!("A range with its own colour, paper or size")))),
+            ("rules.remove", lbl(tl!("Remove the last")), !d.rules.is_empty(), None),
+        ],
+    ));
+    // What the rows would print, read the way printing reads it: a range the document has no page
+    // for is said here, before Print, and so is how many jobs the print makes.
+    let rules: Vec<print::PresetRule> =
+        d.rules.iter().filter(|r| !r.pages.trim().is_empty()).filter_map(RuleDraft::to_rule).collect();
+    if !rules.is_empty() {
+        let labels: Vec<String> = (1..=sizes.len()).map(|i| i.to_string()).collect();
+        let whole = print::Settings { pages: (0..labels.len()).collect(), ..print::Settings::default() };
+        let job = print::Preset { rules, ..print::Preset::default() };
+        match job.apply_with_papers(&whole, labels.len(), &labels, &d.papers_by_name()) {
+            Ok(parts) => {
+                let jobs = parts.len().to_string();
+                params.push(note(
+                    "note.own_rules_parts",
+                    if parts.len() > 1 {
+                        crate::i18n::fmt(tl!("These pages print in {jobs} jobs, one after the other."), &[("jobs", &jobs)])
+                    } else {
+                        tl!("These pages print in one job with the rest.").to_string()
+                    },
+                ));
+            }
+            Err(e) => {
+                let said = e.said(&crate::i18n::words);
+                params.push(note("note.own_rules_error", crate::i18n::fmt(tl!("These pages can't be printed: {e}"), &[("e", &said)])));
+            }
+        }
+    }
+    PrintSection::new(lbl(tl!("Pages printed differently")), params)
 }
 
 fn sizing_section(d: &PrintDraft) -> PrintSection {
@@ -629,6 +766,18 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
     f.set("preset", d.preset_pick.clone().unwrap_or_else(|| "base".into()));
+    f.set("paper_by_page", d.paper_by_page);
+    // The row holds the typed pages itself; the draft's copy is only what it is about to read.
+    if let Some(typed) = d.gray_typed.clone() {
+        f.set("own.gray_pages.typed", typed);
+    }
+    for (i, rule) in d.rules.iter().enumerate() {
+        f.set(format!("own{i}.pages"), rule.pages.clone());
+        f.set(format!("own{i}.paper"), rule.paper.clone());
+        f.set(format!("own{i}.size"), rule.size.clone());
+        f.set(format!("own{i}.scale"), rule.scale);
+        f.set(format!("own{i}.color"), rule.color.clone());
+    }
     preset_fields(d, &mut f);
     if let Some((name, width, height)) = &d.custom_new {
         let typed = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
@@ -706,6 +855,47 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && h != d.handling
     {
         d.set_handling(h);
+    }
+    if on("paper_by_page")
+        && let Some(v) = f.bool("paper_by_page")
+    {
+        d.paper_by_page = v;
+    }
+    // The row files its own key when its companion — the typed pages — changes.
+    if (on("own.gray_pages") || on("own.gray_pages.typed"))
+        && let Some(v) = text("own.gray_pages.typed")
+    {
+        d.gray_typed = (!v.trim().is_empty()).then(|| v.trim().to_owned());
+    }
+    // The job's own rules: each row's fields under the rule's own prefix, read in place.
+    for i in 0..d.rules.len() {
+        let key = |k: &str| format!("own{i}.{k}");
+        let rule = &mut d.rules[i];
+        if on(&key("pages"))
+            && let Some(v) = text(&key("pages"))
+        {
+            rule.pages = v.to_owned();
+        }
+        if on(&key("paper"))
+            && let Some(v) = text(&key("paper"))
+        {
+            rule.paper = v.to_owned();
+        }
+        if on(&key("size"))
+            && let Some(v) = text(&key("size"))
+        {
+            rule.size = v.to_owned();
+        }
+        if on(&key("scale"))
+            && let Some(v) = num(&key("scale"))
+        {
+            rule.scale = v;
+        }
+        if on(&key("color"))
+            && let Some(v) = text(&key("color"))
+        {
+            rule.color = v.to_owned();
+        }
     }
     if on("paper")
         && let Some(p) = text("paper").and_then(|t| d.paper_index(t))

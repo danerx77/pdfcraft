@@ -793,6 +793,9 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// A Print dialog change the draft alone made (a page marked black and white, a typed range
+    /// read): the next pass asks the dialog to draw again.
+    pub(crate) print_repaint: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
     /// PDF font resource names are local to a document and page.

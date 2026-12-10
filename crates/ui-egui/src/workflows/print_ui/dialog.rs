@@ -249,6 +249,12 @@ impl PdfCraftApp {
             d.printer_picked = true;
         }
         body::draft_from_fields(d, &fields, &edited);
+        // A change the dialog's own rows could not file on their own (a page marked, a range read)
+        // sends the dialog drawing again, so the rows it feeds show this pass.
+        if self.print_repaint {
+            self.print_repaint = false;
+            ctx.request_repaint();
+        }
         let printer_changed = chosen.is_some() && d.printer != before;
         if printer_changed {
             d.show_driver_options = false;
@@ -287,6 +293,8 @@ impl PdfCraftApp {
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
+        // The page the preview stands on, for the Black and white row beside it.
+        d.previewed_page = sheets.get(d.sheet).and_then(|s| s.placed.first()).map_or(0, |p| p.page);
 
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
@@ -368,6 +376,14 @@ impl PdfCraftApp {
             "preset.import" => return self.import_preset(),
             _ => {}
         }
+        // A page pressed in the Black and white row prints grey, or gives its colour back.
+        if let Some(page) = action.strip_prefix("page.gray:").and_then(|p| p.parse::<usize>().ok()) {
+            if page < sizes.len() {
+                self.print_draft.toggle_gray_page(page);
+                self.print_repaint = true;
+            }
+            return;
+        }
         let d = &mut self.print_draft;
         match action {
             "custom" => {
@@ -397,6 +413,35 @@ impl PdfCraftApp {
                     d.size = print::SizeMode::Actual;
                     d.orientation = print::Orientation::Auto;
                     d.sheet = 0;
+                }
+            }
+            // The job's own rules: a range that prints apart from the rest, this job's only.
+            "rules.add" => d.rules.push(super::draft::RuleDraft {
+                pages: String::new(),
+                paper: "base".into(),
+                orientation: "base".into(),
+                size: "base".into(),
+                scale: 100.0,
+                color: "base".into(),
+            }),
+            "rules.remove" => {
+                d.rules.pop();
+            }
+            // The typed pages of the Black and white row, read as Pages reads a range.
+            "rules.gray_typed" => {
+                let Some(typed) = d.gray_typed.clone() else { return };
+                let count = sizes.len();
+                let labels: Vec<String> = (1..=count).map(|i| i.to_string()).collect();
+                match print::select_pages(count, Some(&typed), &labels, d.subset, false) {
+                    Ok(pages) => {
+                        d.gray_pages.extend(pages);
+                        d.gray_pages.sort_unstable();
+                        d.gray_pages.dedup();
+                        d.gray_error = None;
+                        // The marked pages are the row now, each a button of its own.
+                        d.gray_typed = None;
+                    }
+                    Err(e) => d.gray_error = Some(e.said(&crate::i18n::words).to_string()),
                 }
             }
             "driver.done" => d.show_driver_options = false,

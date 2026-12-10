@@ -13,7 +13,7 @@ use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::contract::Show;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Entry, ShowContainer as _, clicked};
+use craft::ui::contract::{Bind, Entry, Props as _, ShowContainer as _, clicked};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;

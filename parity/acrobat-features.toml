@@ -8346,11 +8346,11 @@ title = "Choose paper source by PDF page size"
 area = "L"
 tier = "P2"
 milestone = "M10"
-status = "planned"
-commands = []
+status = "shipped"
+commands = ["print.dialog"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/tests/it/print.rs::choose_paper_source_by_pdf_page_size_prints_each_size_on_its_own_paper"]
+notes = "the Paper row's switch: every page of another size than the dialog's Paper prints in a job of its own on the paper its size names (a standard sheet, or a custom paper made for it), at Actual size, so the pages reach the tray the driver's own paper choice picks for that size; kept with the remembered print settings (print_paper_by_page). The job's own Paper still prints its own pages, and no page is set apart when the document has one size"
 
 [[feature]]
 id = "print.duplex"
@@ -8457,8 +8457,8 @@ milestone = "M10"
 status = "shipped"
 commands = ["print.dialog"]
 tools = ["doc_print"]
-evidence = ["crates/engine/src/tests.rs::printing_as_image_sends_pictures_instead_of_pages", "crates/ui-egui/tests/it/print.rs::print_as_image_is_an_advanced_choice_that_saves_pictures", "crates/automation/tests/it/automation.rs::doc_print_as_image", "crates/automation/src/printing.rs::grey_pictures_dont_ask_the_driver_for_grayscale", "crates/ui-egui/src/workflows/print_ui.rs::grey_pictures_dont_ask_the_driver_for_grayscale"]
-notes = "asks the printer for monochrome (lp -o, and the Windows page settings as the job's); with Print as image the pictures themselves are rendered grey (Rec. 601 luma), so the print-ready PDF is grayscale too and the printer isn't asked for it: a driver that keeps no grayscale setting (Microsoft Print to PDF) prints them (#5806). Still missing against Acrobat: a grey conversion of the vector pages without rendering them, so vector pages to such a driver are refused rather than printed in colour."
+evidence = ["crates/engine/src/tests.rs::printing_as_image_sends_pictures_instead_of_pages", "crates/ui-egui/tests/it/print.rs::print_as_image_is_an_advanced_choice_that_saves_pictures", "crates/ui-egui/tests/it/print.rs::pages_marked_black_and_white_print_in_a_job_of_their_own", "crates/automation/tests/it/automation.rs::doc_print_as_image", "crates/automation/src/printing.rs::grey_pictures_dont_ask_the_driver_for_grayscale", "crates/ui-egui/src/workflows/print_ui.rs::grey_pictures_dont_ask_the_driver_for_grayscale"]
+notes = "asks the printer for monochrome (lp -o, and the Windows page settings as the job's); with Print as image the pictures themselves are rendered grey (Rec. 601 luma), so the print-ready PDF is grayscale too and the printer isn't asked for it: a driver that keeps no grayscale setting (Microsoft Print to PDF) prints them (#5806). Page by page: the Black and white pages row marks pages by number, or the page the preview stands on, and the marked pages print as a grey job of their own (a range per run of pages), the rest in the job's colour, shown grey in the preview as they print. Still missing against Acrobat: a grey conversion of the vector pages without rendering them, so vector pages to such a driver are refused rather than printed in colour."
 
 [[feature]]
 id = "print.print-as-image"

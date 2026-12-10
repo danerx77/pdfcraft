@@ -122,6 +122,23 @@ pub struct PrintDraft {
     pub preset_draft: Option<PresetDraft>,
     /// The preset the Templates row has picked (`None`: this job's own settings).
     pub preset_pick: Option<String>,
+    /// Acrobat's "Choose paper source by PDF page size": each page prints on the paper its own
+    /// size names, so a document of mixed sizes prints without picking a sheet by hand.
+    pub paper_by_page: bool,
+    /// The pages that print differently from the dialog's base — black and white, another paper,
+    /// another size — this job's own, beside a saved preset's rules. `pages` is typed as Pages is.
+    pub rules: Vec<RuleDraft>,
+    /// The pages marked black and white by clicking them in the preview (0-based). They print in a
+    /// job of their own, in grey, as Acrobat's page-by-page grey does; the job's colour is
+    /// untouched for the rest.
+    pub gray_pages: Vec<usize>,
+    /// The pages typed into the Black and white row, before they are read (`Err` when they can't be).
+    pub gray_typed: Option<String>,
+    /// Why the typed pages couldn't be read, said under the row.
+    pub gray_error: Option<String>,
+    /// The first page the preview's sheet shows, so the Black and white row can mark it: a press on
+    /// the sheet is the drag of its image box in `craft`, which has no click of its own.
+    pub previewed_page: usize,
 }
 
 impl Default for PrintDraft {
@@ -182,6 +199,12 @@ impl Default for PrintDraft {
             presets: Vec::new(),
             preset_draft: None,
             preset_pick: None,
+            paper_by_page: false,
+            rules: Vec::new(),
+            gray_pages: Vec::new(),
+            gray_typed: None,
+            gray_error: None,
+            previewed_page: 0,
         }
     }
 }
@@ -268,6 +291,108 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// This job's own rules — the pages that print black and white, on another paper, at another
+    /// size or scale — as a preset, so they split the print exactly as a saved preset's rules do.
+    /// A rule that asks for nothing is left out; `None` when none is left.
+    pub fn own_rules(&self) -> Option<print::Preset> {
+        let rules = self.own_rule_list();
+        (!rules.is_empty()).then(|| print::Preset { rules, ..print::Preset::default() })
+    }
+
+    /// Whether `page` (0-based) prints black and white: the job's colour, or the page marked grey.
+    /// A page marked back to colour while the job prints grey prints colour, in a job of its own.
+    pub fn gray_page(&self, page: usize) -> bool {
+        match self.gray_pages.binary_search(&page) {
+            Ok(_) => true,
+            Err(_) => self.grayscale,
+        }
+    }
+
+    /// Marks `page` (0-based) black and white, or gives back the job's colour when it is marked.
+    pub fn toggle_gray_page(&mut self, page: usize) {
+        match self.gray_pages.binary_search(&page) {
+            Ok(at) => {
+                self.gray_pages.remove(at);
+            }
+            Err(at) => self.gray_pages.insert(at, page),
+        }
+    }
+
+    /// The marked pages as rules, one per run of pages, so the print splits into a grey job and
+    /// the rest as a preset's rules would split it.
+    pub fn gray_rules(&self) -> Vec<print::PresetRule> {
+        let mut rules: Vec<print::PresetRule> = Vec::new();
+        let mut run: Vec<usize> = Vec::new();
+        for &page in &self.gray_pages {
+            let joins = run.last().is_some_and(|last| *last + 1 == page);
+            if !joins
+                && let Some(rule) = gray_rule(&run)
+            {
+                rules.push(rule);
+                run.clear();
+            }
+            run.push(page);
+        }
+        if let Some(rule) = gray_rule(&run) {
+            rules.push(rule);
+        }
+        rules
+    }
+
+    /// The pages marked black and white, then this job's own rules: what printing splits the job
+    /// by, the grey pages first so a range a rule names keeps its own colour.
+    pub fn own_rule_list(&self) -> Vec<print::PresetRule> {
+        let mut rules = self.gray_rules();
+        // A row with no pages names every page, which the row never means: a page is set apart
+        // by naming it, so an empty row waits until it has one.
+        rules.extend(self.rules.iter().filter(|r| !r.pages.trim().is_empty()).filter_map(RuleDraft::to_rule));
+        rules
+    }
+
+    /// The rules Acrobat's "Choose paper source by PDF page size" prints by: the pages of each
+    /// size the document has, in one rule that names the paper of that size and prints it at
+    /// Actual size, so a mixed-size document reaches the right tray page by page.
+    ///
+    /// The size the dialog's own Paper names is left out: its pages already print there.
+    pub fn paper_by_page_rules(&self, sizes: &[(f64, f64)]) -> Vec<print::PresetRule> {
+        if !self.paper_by_page {
+            return Vec::new();
+        }
+        // The sizes in the order they first appear, each with its pages, as Pages reads a range.
+        let mut groups: Vec<((f64, f64), Vec<usize>)> = Vec::new();
+        for (page, &size) in sizes.iter().enumerate() {
+            match groups.iter_mut().find(|(s, _)| (s.0 - size.0).abs() <= 0.5 && (s.1 - size.1).abs() <= 0.5) {
+                Some((_, pages)) => pages.push(page),
+                None => groups.push((size, vec![page])),
+            }
+        }
+        let base = self.paper_size();
+        let mut rules = Vec::new();
+        for (size, pages) in groups {
+            if (size.0 - base.0).abs() <= 0.5 && (size.1 - base.1).abs() <= 0.5 {
+                continue;
+            }
+            let Some(index) = self.matching_paper(size) else { continue };
+            // Only a paper of the page's own size: the first listed size would print the page on
+            // the wrong sheet, which is what the switch exists to avoid.
+            let picked = self.paper_size_at(index);
+            let square = |s: (f64, f64)| (s.0.min(s.1), s.0.max(s.1));
+            let (a, b) = (square(picked), square(size));
+            if (a.0 - b.0).abs() > 0.5 || (a.1 - b.1).abs() > 0.5 {
+                continue;
+            }
+            let name = self.paper_name_at(index);
+            let text = pages_runs(&pages);
+            rules.push(print::PresetRule {
+                pages: Some(print::PageRange { text }),
+                paper: Some(name),
+                size: Some(print::SaveSize::Actual),
+                ..print::PresetRule::default()
+            });
+        }
+        rules
+    }
+
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -838,4 +963,29 @@ impl PrintDraft {
             driver_settings: None,
         }
     }
+}
+
+/// One run of pages (0-based) printed black and white, `None` for an empty run.
+fn gray_rule(run: &[usize]) -> Option<print::PresetRule> {
+    let (first, last) = (run.first().copied()?, run.last().copied()?);
+    Some(print::PresetRule {
+        pages: Some(print::PageRange { text: pages_runs(&[first, last]) }),
+        grayscale: Some(true),
+        ..print::PresetRule::default()
+    })
+}
+
+/// `pages` (0-based, in page order) as Pages reads them back: runs of numbers, `1-3, 5`.
+fn pages_runs(pages: &[usize]) -> String {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for &p in pages {
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == p => *end = p,
+            _ => runs.push((p, p)),
+        }
+    }
+    runs.iter()
+        .map(|(a, b)| if a == b { (a + 1).to_string() } else { format!("{}-{}", a + 1, b + 1) })
+        .collect::<Vec<_>>()
+        .join(", ")
 }

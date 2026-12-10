@@ -82,7 +82,9 @@ fn shown_sheet(
         let Some(&size) = sizes.get(page) else { continue };
         let priority = if on_sheet.contains(&page) { Priority::VISIBLE } else { Priority::NEAR };
         let request = ThumbRequest::for_cell(size.0.max(size.1) as f32 * scale / ppp, ppp);
-        let state = thumbs.state(ctx, source, &PrintPage { page, grayscale: d.grayscale }, &request, priority);
+        // A page marked black and white shows grey here, as it prints; the rest keep the job's
+        // colour.
+        let state = thumbs.state(ctx, source, &PrintPage { page, grayscale: d.gray_page(page) }, &request, priority);
         states.entry(page).or_insert(state);
     }
 

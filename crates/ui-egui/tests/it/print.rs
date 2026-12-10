@@ -2025,3 +2025,111 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+/// Acrobat's "Choose paper source by PDF page size": a page whose size is another paper prints on
+/// that paper, in a job of its own, and the dialog shows the switch and keeps it.
+#[test]
+fn choose_paper_source_by_pdf_page_size_prints_each_size_on_its_own_paper() {
+    use pdfcraft_engine::print::{PageRange, SaveSize};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    let draft = &mut h.state_mut().print_draft;
+    draft.paper_by_page = false;
+    let sizes = [(595.0, 842.0), (595.0, 842.0), (842.0, 1191.0)];
+    assert!(draft.paper_by_page_rules(&sizes).is_empty(), "the switch is off");
+
+    draft.paper_by_page = true;
+    // The dialog's own paper is A4, the document's first size: only the larger page is set apart.
+    let a4 = pdfcraft_engine::print::PAPERS.iter().position(|(name, _)| name == "A4").unwrap();
+    draft.paper = a4;
+    draft.paper_overridden = true;
+    let rules = draft.paper_by_page_rules(&sizes);
+    assert_eq!(rules.len(), 1, "{rules:?}");
+    assert_eq!(rules[0].pages, Some(PageRange { text: "3".into() }));
+    assert_eq!(rules[0].size, Some(SaveSize::Actual), "the page keeps its own size");
+    let a3 = draft.paper_name_at(draft.matching_paper((842.0, 1191.0)).expect("A3 is a paper"));
+    assert_eq!(rules[0].paper.as_deref(), Some(a3.as_str()));
+
+    // A document of one size, printed on the dialog's paper, prints as one job.
+    assert!(draft.paper_by_page_rules(&sizes[..2]).is_empty());
+    assert!(draft.own_rule_list().is_empty(), "the switch alone sets nothing apart");
+}
+
+/// A page marked black and white prints in a grey job of its own, and the dialog keeps the marks
+/// page by page — Acrobat's "Print pages in grayscale".
+#[test]
+fn pages_marked_black_and_white_print_in_a_job_of_their_own() {
+    use pdfcraft_engine::print::{PageRange, Settings};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    let draft = &mut h.state_mut().print_draft;
+    draft.grayscale = false;
+    assert!(!draft.gray_page(1), "nothing is marked yet");
+    // The document has one page, so a press past it marks nothing; the marks themselves are the
+    // draft's, as the row and the Black and white row press them.
+    draft.toggle_gray_page(1);
+    draft.toggle_gray_page(2);
+    draft.toggle_gray_page(4);
+    assert_eq!(draft.gray_pages, [1, 2, 4], "kept in page order");
+    assert!(draft.gray_page(1));
+    assert!(!draft.gray_page(0), "the job's own colour");
+
+    // Two pages in a row make one run; another apart makes a second, each in black and white.
+    let rules = draft.gray_rules();
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    assert_eq!(rules[0].pages, Some(PageRange { text: "2-3".into() }));
+    assert_eq!(rules[0].grayscale, Some(true));
+    assert_eq!(rules[1].pages, Some(PageRange { text: "5".into() }));
+
+    // A press gives the page its colour back, and the job's own colour is untouched.
+    draft.toggle_gray_page(2);
+    draft.toggle_gray_page(4);
+    assert_eq!(draft.gray_pages, [1]);
+    assert!(!draft.grayscale);
+
+    // The parts: the marked page prints grey, the rest of the job in colour, in the job's order.
+    let labels: Vec<String> = (1..=3).map(|i| i.to_string()).collect();
+    let settings = Settings { pages: vec![0, 1, 2], ..Settings::default() };
+    let own = draft.own_rules().expect("a marked page is a rule");
+    let parts = own.apply(&settings, 3, &labels).expect("page 2 is in the document");
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert_eq!(parts[0].settings.pages, [0, 2], "the job's own colour");
+    assert_eq!(parts[0].grayscale, None);
+    assert_eq!(parts[1].settings.pages, [1]);
+    assert_eq!(parts[1].grayscale, Some(true));
+
+    // The dialog's press files the page the document has, and the marked page shows grey in the
+    // preview, so what prints is what the sheet shows.
+    h.action("page.gray:0");
+    assert!(h.state().print_draft.gray_page(0));
+}
+
+/// Acrobat's "Choose paper source by PDF page size" is remembered across restarts, like the
+/// paper it is chosen beside.
+#[test]
+fn choose_paper_by_page_size_is_remembered() {
+    let mut h = harness();
+    h.open();
+    h.settle();
+    // The Paper row's switch, pressed as the dialog's rows press a check box.
+    h.set("paper_by_page", json!(true));
+    assert!(h.state().print_draft.paper_by_page, "the switch reached the draft");
+    let saved = saved_json(h.state());
+    assert_eq!(h.state().settings_snapshot().print.print_paper_by_page, Some(true));
+    let mut restarted = harness_with_settings(Some(saved));
+    restarted.open();
+    restarted.settle();
+    assert!(restarted.state().print_draft.paper_by_page, "the switch comes back");
+    // And off again.
+    restarted.set("paper_by_page", json!(false));
+    assert!(!restarted.state().print_draft.paper_by_page);
+    let saved_off = saved_json(restarted.state());
+    assert_eq!(restarted.state().settings_snapshot().print.print_paper_by_page, Some(false));
+    // Off is a choice too: a restart does not turn it back on.
+    let mut third = harness_with_settings(Some(saved_off));
+    third.open();
+    third.settle();
+    assert!(!third.state().print_draft.paper_by_page);
+}
