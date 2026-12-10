@@ -103,6 +103,16 @@ build.bat --with-fonts        :: clone craft-fonts beside the repo first (a git 
 build.bat --with-i18n         :: clone craft-i18n beside the repo first (a git clone)
 build.bat --run               :: launch target\release\pdfcraft.exe when it is built
 build-test.bat                :: build and run the workspace tests (a script of its own)
+build-menu.bat                :: pick any of the above from a menu (for a double-click)
+```
+
+`build-menu.bat` asks what to build and at which profile, then runs `build.bat` with those
+answers, so a double-click and a typed command do the same thing. Each answer given on its own
+command line skips its question, so it also works unattended:
+
+```bat
+build-menu.bat                          :: the menu
+build-menu.bat app --debug --no-pause   :: the debug app, nothing asked, no key at the end
 ```
 
 It runs with the Command Prompt's own tools only (no PowerShell), so a machine with a fresh
