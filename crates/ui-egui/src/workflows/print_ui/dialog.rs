@@ -432,7 +432,7 @@ impl PdfCraftApp {
                 let Some(typed) = d.gray_typed.clone() else { return };
                 let count = sizes.len();
                 let labels: Vec<String> = (1..=count).map(|i| i.to_string()).collect();
-                match print::select_pages(count, Some(&typed), &labels, d.subset, false) {
+                match print::select_pages(count, Some(typed.as_str()), &labels, d.subset, false) {
                     Ok(pages) => {
                         d.gray_pages.extend(pages);
                         d.gray_pages.sort_unstable();
