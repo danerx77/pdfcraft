@@ -661,8 +661,11 @@ mod tests {
     fn polish_greek_and_cyrillic_take_the_bundled_face_in_a_line() {
         let pl = "Zażółć gęślą jaźń";
         // The standard fonts alone write these as `?`; the bundled face draws them.
-        assert_eq!(first_undrawable(pl), Some('ł'));
+        assert_eq!(first_undrawable(pl), Some('ż'));
         assert_eq!(first_undrawable_with_latin(pl), None);
+        // The picky case: a letter of Polish, Greek or Cyrillic `cp1252` does not have either.
+        assert_eq!(first_undrawable_with_latin("ćma"), None);
+        assert_eq!(first_undrawable_with_latin("Ćma"), None);
         assert_eq!(first_undrawable_with_latin("Ελληνικά Ж \"ą\""), None);
         // What neither draws still is, and a control character too.
         assert_eq!(first_undrawable_with_latin("ą 北"), Some('北'));
