@@ -2041,7 +2041,7 @@ fn choose_paper_source_by_pdf_page_size_prints_each_size_on_its_own_paper() {
 
     draft.paper_by_page = true;
     // The dialog's own paper is A4, the document's first size: only the larger page is set apart.
-    let a4 = pdfcraft_engine::print::PAPERS.iter().position(|(name, _)| name == "A4").unwrap();
+    let a4 = pdfcraft_engine::print::PAPERS.iter().position(|(name, _)| *name == "A4").unwrap();
     draft.paper = a4;
     draft.paper_overridden = true;
     let rules = draft.paper_by_page_rules(&sizes);
@@ -2049,11 +2049,11 @@ fn choose_paper_source_by_pdf_page_size_prints_each_size_on_its_own_paper() {
     assert_eq!(rules[0].pages, Some(PageRange { text: "3".into() }));
     assert_eq!(rules[0].size, Some(SaveSize::Actual), "the page keeps its own size");
     let a3 = draft.paper_name_at(draft.matching_paper((842.0, 1191.0)).expect("A3 is a paper"));
-    assert_eq!(rules[0].paper.as_deref(), Some(a3.as_str()));
+    assert_eq!(rules[0].paper.as_deref(), Some(a3.as_str()), "the page goes to A3's paper");
 
     // A document of one size, printed on the dialog's paper, prints as one job.
     assert!(draft.paper_by_page_rules(&sizes[..2]).is_empty());
-    assert!(draft.own_rule_list().is_empty(), "the switch alone sets nothing apart");
+    assert!(draft.own_rules().is_none(), "the switch alone sets nothing apart");
 }
 
 /// A page marked black and white prints in a grey job of its own, and the dialog keeps the marks
