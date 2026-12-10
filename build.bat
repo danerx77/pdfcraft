@@ -69,6 +69,12 @@ set "WITH_FONTS="
 set "WITH_I18N="
 set "INSTALL_DEPS="
 set "FETCH_MODELS=1"
+rem The build script that started this run, told to the copy inside `cmd /c` above so it can warn
+rem when an old build.bat is what ran. A script is read from disk as it goes, so a copy replaced
+rem while it runs can pick up lines from the new file mid-step: a run of the old script then does
+rem what the new one says (tests where the old one built), or behaves as neither. Every line below
+rem is the same in the two scripts, so this marker surviving a reload means the file was replaced.
+set "BUILD_SCRIPT_BEFORE=%~f0"
 
 :parse
 if "%~1"=="" goto parsed
@@ -146,6 +152,14 @@ echo.
 echo ==============================================================================
 echo  PdfCraft Windows build  -  %KIND%, %PROFILE%
 echo ==============================================================================
+rem A build.bat replaced while it runs: say so, and name the line that is not this file's. The
+rem reload only shows when a line reached after the replacement differs, which is why the marker is
+rem set at the top, before any step reads the disk again.
+if not "%BUILD_SCRIPT_BEFORE%"=="%~f0" (
+  echo  WARNING: build.bat was replaced while it ran. This window is running a mix of the old
+  echo  script and the new one, so its steps may be wrong: for instance running tests where this
+  echo  copy only builds. Close it and start build.bat again.
+)
 echo  Log: %LOG%
 echo  Each step prints a time as it starts, so a quiet step still shows it is alive.
 echo  The full output of every cargo command is written to the log as it arrives.

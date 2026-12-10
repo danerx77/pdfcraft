@@ -8659,8 +8659,9 @@ fn polish_headers_footers_and_watermarks_are_drawn_from_the_bundled_face() {
             assert_eq!(f.name(b"Subtype"), Some(&b"Type3"[..]), "{name:?}");
             mapped += &String::from_utf8_lossy(&stream_bytes(&doc, f.get(b"ToUnicode").unwrap()).unwrap());
         }
-        // The letters copy as typed: ą (U+0105), ł (U+0142), ż (U+017C), Α (U+0391), Ж (U+0416).
-        for text in ["<0105>", "<0142>", "<017C>", "<0391>", "<0416>"] {
+        // The letters copy as typed: ą (U+0105), ł (U+0142), ż (U+017C), Ε (U+0395, the
+        // capital epsilon of Ελληνικά — not alpha, which the text does not have), Ж (U+0416).
+        for text in ["<0105>", "<0142>", "<017C>", "<0395>", "<0416>"] {
             assert!(mapped.contains(text), "{text} in {mapped}");
         }
     }
