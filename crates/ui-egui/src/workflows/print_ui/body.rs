@@ -5,13 +5,15 @@
 //! copies, collate, grayscale, two-sided) live in the dialog's `State`, not in the fields.
 
 use craft::print::ui::PrintSection;
+use craft::theme::variant::Tone;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
-use craft_ui::text::TextField;
+use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::text::TextField;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
 use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PresetDraft, PrintDraft, RuleDraft, Which};
@@ -508,7 +510,7 @@ fn gray_pages_row(d: &PrintDraft, sizes: &[(f64, f64)]) -> Param {
         let mut typed = before.clone();
         let mut last = None;
         Row::new().show(ui, |ui, _| {
-            ui.label(lbl(tl!("Pages that print black and white:")));
+            Text::new(tl!("Pages that print black and white:")).show(ui);
             last = Some(TextField::new(lbl(""), Bind::bound(&mut typed)).placeholder(lbl(tl!("1, 3-5"))).show(ui).response);
         });
         if typed != before {
@@ -517,7 +519,7 @@ fn gray_pages_row(d: &PrintDraft, sizes: &[(f64, f64)]) -> Param {
         }
         // A range that reads to no page of the document is said here, where it was typed.
         if let Some(error) = &error {
-            ui.label(lbl(error.as_str()));
+            Text::new(lbl(error.as_str())).tone(Tone::Bad).show(ui);
         }
         // The page the preview shows, marked or given back in one press.
         Row::new().show(ui, |ui, _| {
