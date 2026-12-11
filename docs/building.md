@@ -108,13 +108,17 @@ build-test.bat                :: build and run the workspace tests (a script of 
 build-menu.bat                :: pick any of the above from a menu (for a double-click)
 ```
 
-`build-menu.bat` asks what to build and at which profile, then runs `build.bat` with those
-answers, so a double-click and a typed command do the same thing. Each answer given on its own
-command line skips its question, so it also works unattended:
+`build-menu.bat` asks what to build, at which profile and in which languages, then runs
+`build.bat` with those answers, so a double-click and a typed command do the same thing. The
+language question comes after the profile: all 36 languages (the default, Polish among them) or
+English only, which skips the catalog clone and builds a little quicker. The answer is `build.bat`'s
+own `--with-i18n` or `--no-i18n`, so the menu and a typed command build the same thing. Each answer
+given on its own command line skips its question, so it also works unattended:
 
 ```bat
 build-menu.bat                          :: the menu
 build-menu.bat app --debug --no-pause   :: the debug app, nothing asked, no key at the end
+build-menu.bat --no-i18n                :: English only, and the language question is skipped
 ```
 
 It runs with the Command Prompt's own tools only (no PowerShell), so a machine with a fresh

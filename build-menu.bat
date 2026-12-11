@@ -3,22 +3,25 @@ setlocal EnableExtensions EnableDelayedExpansion
 rem ===========================================================================================
 rem  build-menu.bat - build PdfCraft by picking what to build, and hand the run to build.bat.
 rem
-rem  For a double-click: it asks what to build, at which optimisation, and whether to run the
-rem  result, then starts build.bat with the answers. Picking an answer runs the same script a typed
-rem  command would, so the two never drift apart.
+rem  For a double-click: it asks what to build, at which optimisation, in which languages, and
+rem  whether to run the result, then starts build.bat with the answers. Picking an answer runs the
+rem  same script a typed command would, so the two never drift apart.
 rem
-rem  Usage:  build-menu.bat [what] [--debug|--release] [--run] [--no-pause] [build.bat options]
+rem  Usage:  build-menu.bat [what] [--debug|--release] [--run] [--with-i18n|--no-i18n]
+rem                        [--no-pause] [build.bat options]
 rem
 rem    what             app (default), cli, all, tests, or check
 rem    --debug          a debug build: faster to compile, slower to run
 rem    --release        a release build (the default)
 rem    --run            start the app when the build succeeds
+rem    --no-i18n        English only: a little quicker to build, and Polish is left out
+rem    --with-i18n      the interface in all 36 languages (the default), Polish among them
 rem    --no-pause       end without the "press any key" at the end, as a script wants
 rem    --help           this text
 rem
-rem  Anything else (--with-fonts, --no-i18n, --install-deps, --no-models) goes to build.bat as
-rem  it is. Every question is skipped when the answer is given on the command line, so a script
-rem  asks for what it wants and waits for nothing.
+rem  Anything else (--with-fonts, --install-deps, --no-models) goes to build.bat as it is. Every
+rem  question is skipped when the answer is given on the command line, so a script asks for what it
+rem  wants and waits for nothing.
 rem
 rem  See docs\building.md for the same steps by hand.
 rem ===========================================================================================
@@ -30,6 +33,7 @@ set "PROFILE="
 set "RUN_AFTER="
 set "NO_PAUSE="
 set "EXTRA="
+set "I18N="
 
 :parse
 if "%~1"=="" goto parsed
@@ -48,6 +52,10 @@ if /I "%~1"=="check"      ( set "WHAT=check" & shift & goto parse )
 if /I "%~1"=="--debug"    ( set "PROFILE=debug" & shift & goto parse )
 if /I "%~1"=="--release"  ( set "PROFILE=release" & shift & goto parse )
 if /I "%~1"=="--run"      ( set "RUN_AFTER=1" & shift & goto parse )
+rem The language answer is build.bat's own option, so it is passed on as it stands and the language
+rem question is not asked: a run that says what it wants waits for nothing.
+if /I "%~1"=="--no-i18n"   ( set "I18N=given" & set "EXTRA=%EXTRA% --no-i18n" & shift & goto parse )
+if /I "%~1"=="--with-i18n" ( set "I18N=given" & set "EXTRA=%EXTRA% --with-i18n" & shift & goto parse )
 rem Everything else is build.bat's, kept in order.
 set "EXTRA=%EXTRA% %~1"
 shift
@@ -70,7 +78,8 @@ echo   8  The app, fast             quick to compile, slower to run (shares targ
 echo   9  Watch and rebuild         the app, rebuilt as you save files; Ctrl+C ends it
 echo   0  Leave it
 echo.
-echo  The interface is built in 36 languages, Polish among them.
+echo  The interface is built in 36 languages, Polish among them: the next question asks whether to
+echo  keep them all or build English only.
 
 if not defined WHAT goto ask_what
 goto have_what
@@ -93,10 +102,11 @@ echo  "%PICK%" is not one of the numbers; type a number from 0 to 9.
 goto ask_what
 
 :have_what
-rem A profile is asked for only where it means something, and only when it was not given.
-if /I "%WHAT%"=="check" goto run
-if /I "%WHAT%"=="tests" goto run
-if defined PROFILE goto run
+rem A profile is asked for only where it means something, and only when it was not given. A check
+rem builds nothing, so it asks about neither the profile nor the languages.
+if /I "%WHAT%"=="check" goto run_check
+if /I "%WHAT%"=="tests" goto ask_i18n
+if defined PROFILE goto ask_i18n
 
 echo.
 echo   1  Release   the default: slower to compile, much faster to use
@@ -104,11 +114,38 @@ echo   2  Debug     faster to compile, slower to use, with the assertions on
 echo.
 set "PICK="
 set /p "PICK=Build profile [1-2, Enter is 1]: "
-if not defined PICK ( set "PROFILE=release" & goto run )
-if "%PICK%"=="1" ( set "PROFILE=release" & goto run )
-if "%PICK%"=="2" ( set "PROFILE=debug" & goto run )
+if not defined PICK ( set "PROFILE=release" & goto ask_i18n )
+if "%PICK%"=="1" ( set "PROFILE=release" & goto ask_i18n )
+if "%PICK%"=="2" ( set "PROFILE=debug" & goto ask_i18n )
 echo  "%PICK%" is not 1 or 2; release it is.
 set "PROFILE=release"
+
+:ask_i18n
+rem Polish is in the catalogs, so a build with them starts in Polish; without them the interface is
+rem English only and builds a little quicker. Both are build.bat's --with-i18n and --no-i18n, which
+rem this hands on, so the scripts describe one behaviour and not two.
+if defined I18N goto run
+echo.
+echo   1  All 36 languages   the default: Polish among them, and the build fetches the catalogs
+echo   2  English only       a little quicker to build, and no Polish
+echo.
+set "PICK="
+set /p "PICK=Interface languages [1-2, Enter is 1]: "
+if not defined PICK ( set "I18N=all" & goto run )
+if "%PICK%"=="1" ( set "I18N=all" & goto run )
+if "%PICK%"=="2" ( set "I18N=off" & goto run )
+echo  "%PICK%" is not 1 or 2; all 36 languages it is.
+set "I18N=all"
+goto run
+
+:run_check
+set "ARGS=check"
+if defined NO_PAUSE set "PDFCRAFT_NO_PAUSE=1"
+echo.
+echo  Running:  build.bat %ARGS%%EXTRA%
+echo.
+call "%ROOT%\build.bat" %ARGS%%EXTRA%
+goto done
 
 :run
 rem The tests have a script of their own (build-test.bat), and it takes build.bat's options.
@@ -121,6 +158,8 @@ if defined FAST set "ARGS=%ARGS% --fast"
 if defined WATCH set "ARGS=%ARGS% --watch"
 if not defined FAST if /I "%PROFILE%"=="debug" set "ARGS=%ARGS% --debug"
 if defined RUN_AFTER set "ARGS=%ARGS% --run"
+if "%I18N%"=="off" set "ARGS=%ARGS% --no-i18n"
+if "%I18N%"=="all" set "ARGS=%ARGS% --with-i18n"
 if defined NO_PAUSE set "PDFCRAFT_NO_PAUSE=1"
 echo.
 echo  Running:  build.bat %ARGS%%EXTRA%
@@ -131,6 +170,10 @@ goto done
 :run_tests
 set "ARGS="
 if /I "%PROFILE%"=="debug" set "ARGS=--debug"
+rem The tests read the catalogs too, so the language answer goes to build-test.bat, which hands it
+rem to build.bat as it stands.
+if "%I18N%"=="off" set "ARGS=%ARGS% --no-i18n"
+if "%I18N%"=="all" set "ARGS=%ARGS% --with-i18n"
 if defined NO_PAUSE set "PDFCRAFT_NO_PAUSE=1"
 echo.
 echo  Running:  build-test.bat %ARGS%%EXTRA%
@@ -164,12 +207,14 @@ echo.
 echo    --debug          a debug build: faster to compile, slower to run
 echo    --release        a release build, the default
 echo    --run            start the app when the build succeeds
+echo    --no-i18n        English only: a little quicker to build, and Polish is left out
+echo    --with-i18n      the interface in all 36 languages (the default), Polish among them
 echo    --no-pause       end without the "press any key", as a script wants
 echo    --help           this text
 echo.
 echo  Any answer given here skips its question, so a script asks for what it wants and waits for
 echo  nothing:  build-menu.bat app --debug --no-pause
 echo.
-echo  Other options (--with-fonts, --no-i18n, --install-deps, --no-models) go to build.bat.
+echo  Other options (--with-fonts, --install-deps, --no-models) go to build.bat.
 echo.
 exit /b 0
