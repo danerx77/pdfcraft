@@ -23,7 +23,10 @@ rem    --debug          a debug build: faster to compile, slower to run
 rem    --release        a release build (the default)
 rem    --run            start the app when the build succeeds
 rem    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
-rem    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
+rem    --with-i18n      clone craft-i18n beside the repository (the default), for the translated
+rem                     interface: 36 languages, Polish among them
+rem    --no-i18n        leave the translations out: the interface is English only and the build
+rem                     is a little quicker
 rem    --install-deps   install missing prerequisites with winget, without asking
 rem    --no-models      skip fetching the OCR models
 rem    --fast           compile quickly: debug settings, no LTO, many codegen units. The app
@@ -73,7 +76,8 @@ set "PROFILE=release"
 set "PROFILE_FLAG=--release"
 set "RUN_AFTER="
 set "WITH_FONTS="
-set "WITH_I18N="
+set "WITH_I18N=1"
+set "NO_I18N="
 set "INSTALL_DEPS="
 set "FETCH_MODELS=1"
 set "FAST="
@@ -103,6 +107,7 @@ if /I "%~1"=="--release"     goto arg_release
 if /I "%~1"=="--run"         goto arg_run
 if /I "%~1"=="--with-fonts"  goto arg_fonts
 if /I "%~1"=="--with-i18n"   goto arg_i18n
+if /I "%~1"=="--no-i18n"     goto arg_no_i18n
 if /I "%~1"=="--install-deps" goto arg_install
 if /I "%~1"=="--no-models"   goto arg_nomodels
 if /I "%~1"=="--fast"        goto arg_fast
@@ -144,6 +149,11 @@ set "WITH_FONTS=1"
 goto arg_next
 :arg_i18n
 set "WITH_I18N=1"
+set "NO_I18N="
+goto arg_next
+:arg_no_i18n
+set "WITH_I18N="
+set "NO_I18N=1"
 goto arg_next
 :arg_install
 set "INSTALL_DEPS=1"
@@ -317,7 +327,8 @@ set "CRAFT_I18N_DIR="
 if exist "%ROOT%\..\craft-i18n\locales" set "CRAFT_I18N_DIR=%ROOT%\..\craft-i18n"
 if exist "%ROOT%\craft-i18n\locales" set "CRAFT_I18N_DIR=%ROOT%\craft-i18n"
 if defined CRAFT_I18N_DIR echo     craft-i18n:     %CRAFT_I18N_DIR%
-if not defined CRAFT_I18N_DIR echo     craft-i18n:     none, so the interface is English only; build.bat --with-i18n adds the translations.
+if not defined CRAFT_I18N_DIR echo     craft-i18n:     none, so the interface is English only. Run build.bat without
+if not defined CRAFT_I18N_DIR echo                     --no-i18n to fetch the translations.
 
 rem ---- the build folder -----------------------------------------------------------------------
 call :step "Checking the build folder"
@@ -975,7 +986,9 @@ echo    --debug          a debug build: faster to compile, slower to run
 echo    --release        a release build, the default
 echo    --run            start the app when the build succeeds
 echo    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
-echo    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
+echo    --with-i18n      clone craft-i18n beside the repository (the default): 36 languages,
+echo                     Polish among them
+echo    --no-i18n        English only; a little quicker to build
 echo    --install-deps   install missing prerequisites with winget, without asking
 echo    --no-models      skip fetching the OCR models
 echo    --fast           compile quickly: debug settings, no LTO, many codegen units; the app

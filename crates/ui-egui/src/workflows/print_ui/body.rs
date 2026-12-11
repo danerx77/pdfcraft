@@ -144,18 +144,18 @@ fn unit_kind(unit: Unit) -> UnitKind {
 
 /// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
 /// enabled and its tooltip.
-fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
+fn button_row(key: &str, label: Label, buttons: Vec<(String, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
         Row::new().show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
-                let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
+                let mut button = Button::new(text.clone()).enabled(*enabled).id_salt("print-row-button");
                 if let Some(tip) = tip {
                     button = button.tooltip(tip.clone());
                 }
                 let shown = button.show(ui);
                 if clicked(&shown) {
-                    cx.request_action(*id);
+                    cx.request_action(id.clone());
                 }
                 last = Some(shown);
             }
@@ -249,14 +249,14 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     } else {
         tl!("Page setup dialog is not available on this system.")
     };
-    let mut buttons = vec![("custom", lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
+    let mut buttons = vec![("custom".to_owned(), lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
     if d.paper_is_custom() {
-        buttons.push(("paper.remove", lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
+        buttons.push(("paper.remove".to_owned(), lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
     }
-    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
+    buttons.push(("paper.setup".to_owned(), lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        buttons.push(("paper.match".to_owned(), lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
     // Acrobat's switch: each page prints on the paper its own size names, so a document of mixed
@@ -277,7 +277,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         button_row(
             "custom_buttons",
             Label::default(),
-            vec![("custom.add", lbl(tl!("Add")), accepted, None), ("custom.cancel", lbl(tl!("Cancel")), true, None)],
+            vec![("custom.add".to_owned(), lbl(tl!("Add")), accepted, None), ("custom.cancel".to_owned(), lbl(tl!("Cancel")), true, None)],
         )
         .visible_when("custom_open", true),
     );
@@ -399,11 +399,11 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
             "preset_actions",
             Label::default(),
             vec![
-                ("preset.use", lbl(tl!("Apply")), picked != BASE, Some(lbl(tl!("Take this preset's paper, sizing and colour")))),
-                ("preset.remove", lbl(tl!("Remove")), picked != BASE, Some(lbl(tl!("Take this preset off the list")))),
-                ("preset.export", lbl(tl!("Export…")), picked != BASE, Some(lbl(tl!("Write this preset to a file to use it elsewhere")))),
-                ("preset.import", lbl(tl!("Import…")), true, Some(lbl(tl!("Read a preset file saved on another computer")))),
-                ("preset.new", lbl(tl!("Save as preset…")), true, Some(lbl(tl!("Save this dialog's choices and rules under a name")))),
+                ("preset.use".to_owned(), lbl(tl!("Apply")), picked != BASE, Some(lbl(tl!("Take this preset's paper, sizing and colour")))),
+                ("preset.remove".to_owned(), lbl(tl!("Remove")), picked != BASE, Some(lbl(tl!("Take this preset off the list")))),
+                ("preset.export".to_owned(), lbl(tl!("Export…")), picked != BASE, Some(lbl(tl!("Write this preset to a file to use it elsewhere")))),
+                ("preset.import".to_owned(), lbl(tl!("Import…")), true, Some(lbl(tl!("Read a preset file saved on another computer")))),
+                ("preset.new".to_owned(), lbl(tl!("Save as preset…")), true, Some(lbl(tl!("Save this dialog's choices and rules under a name")))),
             ],
         ),
     ];
@@ -453,8 +453,8 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
             "preset_rules",
             Label::default(),
             vec![
-                ("preset.rule.add", lbl(tl!("Add a rule")), true, Some(lbl(tl!("Print some pages at another paper, size or colour")))),
-                ("preset.rule.remove", lbl(tl!("Remove the last rule")), !pd.rules.is_empty(), None),
+                ("preset.rule.add".to_owned(), lbl(tl!("Add a rule")), true, Some(lbl(tl!("Print some pages at another paper, size or colour")))),
+                ("preset.rule.remove".to_owned(), lbl(tl!("Remove the last rule")), !pd.rules.is_empty(), None),
             ],
         ));
         // What the preset would print, read the way printing reads it: a range the document has
@@ -485,8 +485,8 @@ pub(super) fn templates_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
             "preset_save",
             Label::default(),
             vec![
-                ("preset.save", lbl(tl!("Save")), named && reading.is_ok(), None),
-                ("preset.cancel", lbl(tl!("Cancel")), true, None),
+                ("preset.save".to_owned(), lbl(tl!("Save")), named && reading.is_ok(), None),
+                ("preset.cancel".to_owned(), lbl(tl!("Cancel")), true, None),
             ],
         ));
     }
@@ -558,7 +558,7 @@ fn gray_pages_row(d: &PrintDraft, sizes: &[(f64, f64)]) -> Param {
 pub(super) fn own_rules_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSection {
     let mut params = vec![gray_pages_row(d, sizes), note(
         "note.own_rules",
-        tl!("Pages that print apart from the rest: the range as Pages reads it, and the paper, size or colour that sets it apart."),
+        tl!("Pages that print apart from the rest: the range as Pages reads it, and the paper, size, colour or Print as that sets it apart. Add one row per range, so page 4 can print in colour while page 5 prints black and white."),
     )];
     for (i, rule) in d.rules.iter().enumerate() {
         let id = |key: &str| format!("own{i}.{key}");
@@ -584,13 +584,55 @@ pub(super) fn own_rules_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
             ("gray".to_owned(), lbl(tl!("Black and white"))),
         ];
         params.push(choice(&id("color"), row_label(tl!("Colour:")), colors.to_vec(), &rule.color));
+        // Print as image for this range alone: a CAD sheet's tables are the case, where the
+        // printer drops the text of a page the rest of the document prints as text.
+        let contents = [
+            ("base".to_owned(), lbl(tl!("As the dialog"))),
+            ("vector".to_owned(), lbl(tl!("As text"))),
+            ("image".to_owned(), lbl(tl!("As an image"))),
+        ];
+        params.push(choice(&id("content"), row_label(tl!("Print as:")), contents.to_vec(), &rule.content));
+        // A row is taken away by its own button: "Remove the last" cannot take back the second of
+        // three, which is the one a mistyped range is.
+        let remove = if rule.pages.trim().is_empty() {
+            tl!("Remove this range").to_string()
+        } else {
+            crate::i18n::fmt(tl!("Remove {pages}"), &[("pages", rule.pages.trim())])
+        };
+        // A row's own Remove. craft's id salt is a copyable value, so a row index cannot be one;
+        // the index rides in the action instead, which is a String the dialog reads back. The
+        // button's salt is therefore the same in every row, and the row's `own{i}` key keeps the
+        // two apart.
+        let at = i;
+        params.push(
+            Param::custom(id("remove"), Label::default(), move |ui, _, cx| {
+                Row::new().show(ui, |ui, _| {
+                    let shown = Button::new(lbl(remove.clone())).id_salt("rule.remove.row").show(ui);
+                    if clicked(&shown) {
+                        cx.request_action(format!("rule.remove.{at}"));
+                    }
+                });
+                ui.response()
+            })
+            .full_width(),
+        );
     }
     params.push(button_row(
         "own_rules",
         Label::default(),
         vec![
-            ("rules.add", lbl(tl!("Print some pages differently…")), true, Some(lbl(tl!("A range with its own colour, paper or size")))),
-            ("rules.remove", lbl(tl!("Remove the last")), !d.rules.is_empty(), None),
+            (
+                "rules.add".to_owned(),
+                lbl(tl!("Print some pages differently…")),
+                true,
+                Some(lbl(tl!("Another range with its own colour, paper, size or Print as"))),
+            ),
+            (
+                "rules.remove".to_owned(),
+                lbl(tl!("Remove the last")),
+                !d.rules.is_empty(),
+                Some(lbl(tl!("The row above the buttons"))),
+            ),
         ],
     ));
     // What the rows would print, read the way printing reads it: a range the document has no page

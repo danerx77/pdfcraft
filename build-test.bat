@@ -12,7 +12,8 @@ rem
 rem    --debug          a debug build: faster to compile, slower to run
 rem    --release        a release build (the default)
 rem    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
-rem    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
+rem    --with-i18n      clone craft-i18n beside the repository (the default): 36 languages
+rem    --no-i18n        English only; a little quicker to build
 rem    --install-deps   install missing prerequisites with winget, without asking
 rem    --no-models      skip fetching the OCR models
 rem    --fast           compile the tests quickly: debug settings, no LTO, many codegen units
@@ -47,7 +48,8 @@ echo.
 echo    --debug          a debug build: faster to compile, slower to run
 echo    --release        a release build, the default
 echo    --with-fonts     clone craft-fonts beside the repository first, for the Japanese faces
-echo    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
+echo    --with-i18n      clone craft-i18n beside the repository (the default): 36 languages
+echo    --no-i18n        English only; a little quicker to build
 echo    --install-deps   install missing prerequisites with winget, without asking
 echo    --no-models      skip fetching the OCR models
 echo    --fast           compile the tests quickly: debug settings, no LTO, many codegen units

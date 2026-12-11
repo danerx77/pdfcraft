@@ -36,12 +36,13 @@ use crate::PdfCraftApp;
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
 
-/// The preview page's longer side, in points. The pane that shows it is 142.5 across and 4/3 as
-/// tall, and craft-ui clips a document preview to 35% of the window's height, so a larger sample
-/// would be cut back to this size on any ordinary screen while making the dialog demand more
-/// room. The texture is rendered at this side and scaled by the display's density, so the text on
-/// it is sharp at the size it is shown.
-const PREVIEW_SIDE: f32 = 190.0;
+/// The preview page's longer side, in points: A4's 842pt scaled to a pane this dialog can show
+/// without being taller than the screen. The sample is drawn at 1:1 with what OK prints — the
+/// margins, the paper and the page-number format are the job's, only the size is the pane's — so
+/// the header and footer read at the size they will print, which is what makes the sample worth
+/// looking at. craft-ui clips a document preview to 35% of the window's height; this side is what
+/// that leaves on an ordinary screen, and the texture is rendered for it at the display's density.
+const PREVIEW_SIDE: f32 = 260.0;
 
 /// How many pages a job checks for a backdrop of their own, so a long document is checked in
 /// steps and never stalls the dialog.
@@ -1535,8 +1536,11 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                     let font = if hf.font == FontFamily::Courier { egui::FontId::monospace(size) } else { egui::FontId::proportional(size) };
                     p.text(pos2(x, y), align, shown, font, rgb32(hf.color));
                 }
+                // The marks as OK leaves them, drawn over the page: the renderer's picture of the
+                // updated header and footer, at the page's size and across its whole face.
                 if let Some(texture) = over {
-                    cx.with_draw(|draw| draw.texture(r, texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    cx.with_draw(|draw| draw.texture(r, texture, uv));
                 }
             }
             MarkKind::Watermark | MarkKind::Background if use_file && file.is_some() => {
@@ -1649,8 +1653,9 @@ impl PdfCraftApp {
                     }
                 });
             if kind == MarkKind::HeaderFooter {
-                // Restore a readable page sample without enlarging other document dialogs.
-                dialog = dialog.document_preview_width(142.5);
+                // A sample wide enough to read the header at, without enlarging the other
+                // document dialogs that share this preview.
+                dialog = dialog.document_preview_width(PREVIEW_SIDE);
             }
             if let Some(reason) = &notes.reason {
                 dialog = dialog.ok_reason(reason.clone().into());

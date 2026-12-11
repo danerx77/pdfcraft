@@ -16,7 +16,7 @@ rem    --run            start the app when the build succeeds
 rem    --no-pause       end without the "press any key" at the end, as a script wants
 rem    --help           this text
 rem
-rem  Anything else (--with-fonts, --with-i18n, --install-deps, --no-models) goes to build.bat as
+rem  Anything else (--with-fonts, --no-i18n, --install-deps, --no-models) goes to build.bat as
 rem  it is. Every question is skipped when the answer is given on the command line, so a script
 rem  asks for what it wants and waits for nothing.
 rem
@@ -70,6 +70,7 @@ echo   8  The app, fast             quick to compile, slower to run (shares targ
 echo   9  Watch and rebuild         the app, rebuilt as you save files; Ctrl+C ends it
 echo   0  Leave it
 echo.
+echo  The interface is built in 36 languages, Polish among them.
 
 if not defined WHAT goto ask_what
 goto have_what
@@ -169,6 +170,6 @@ echo.
 echo  Any answer given here skips its question, so a script asks for what it wants and waits for
 echo  nothing:  build-menu.bat app --debug --no-pause
 echo.
-echo  Other options (--with-fonts, --with-i18n, --install-deps, --no-models) go to build.bat.
+echo  Other options (--with-fonts, --no-i18n, --install-deps, --no-models) go to build.bat.
 echo.
 exit /b 0

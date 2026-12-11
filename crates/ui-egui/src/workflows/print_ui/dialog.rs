@@ -376,6 +376,16 @@ impl PdfCraftApp {
             "preset.import" => return self.import_preset(),
             _ => {}
         }
+        // A row's own Remove: the action names the row, so the one the reader pointed at goes, not
+        // merely the last one. Read before the draft is borrowed, like the page row's action.
+        if let Some(at) = action.strip_prefix("rule.remove.").and_then(|n| n.parse::<usize>().ok()) {
+            if at < self.print_draft.rules.len() {
+                self.print_draft.rules.remove(at);
+                self.print_repaint = true;
+            }
+            return;
+        }
+
         // A page pressed in the Black and white row prints grey, or gives its colour back.
         if let Some(page) = action.strip_prefix("page.gray:").and_then(|p| p.parse::<usize>().ok()) {
             if page < sizes.len() {
@@ -423,6 +433,7 @@ impl PdfCraftApp {
                 size: "base".into(),
                 scale: 100.0,
                 color: "base".into(),
+                content: "base".into(),
             }),
             "rules.remove" => {
                 d.rules.pop();
@@ -468,6 +479,7 @@ impl PdfCraftApp {
                     size: "base".into(),
                     scale: 100.0,
                     color: "base".into(),
+                    content: "base".into(),
                 });
             }
             "preset.rule.remove" => {

@@ -233,6 +233,10 @@ pub struct RuleDraft {
     pub scale: f64,
     /// `"base"`, `color` or `gray`.
     pub color: String,
+    /// `"base"`, `image` or `vector`: this range prints as a picture, or as text, whatever the
+    /// job's own Print as image says. A page whose text a printer garbles (a CAD sheet's tables)
+    /// needs the picture while the rest of the document does not.
+    pub content: String,
 }
 
 impl RuleDraft {
@@ -260,7 +264,11 @@ impl RuleDraft {
                 "color" => Some(false),
                 _ => None,
             },
-            as_image: None,
+            as_image: match self.content.as_str() {
+                "image" => Some(true),
+                "vector" => Some(false),
+                _ => None,
+            },
         };
         (!rule.is_empty()).then_some(rule)
     }
@@ -279,6 +287,11 @@ impl RuleDraft {
             color: match rule.grayscale {
                 Some(true) => "gray".into(),
                 Some(false) => "color".into(),
+                None => "base".into(),
+            },
+            content: match rule.as_image {
+                Some(true) => "image".into(),
+                Some(false) => "vector".into(),
                 None => "base".into(),
             },
         }
