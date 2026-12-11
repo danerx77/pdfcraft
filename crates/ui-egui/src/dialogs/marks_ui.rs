@@ -643,6 +643,20 @@ impl HeaderFooterRemembered {
     }
 }
 
+/// The name a Save takes when the row holds nothing: the name the dialog last used, else the
+/// lowest `Setting n` no saved name holds. Free-standing so the rule can be tested without an app,
+/// which is what `marks_setting_name` is.
+fn setting_name(used: Option<&str>, saved: &[String]) -> String {
+    if let Some(name) = used.map(str::trim).filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    let mut at = saved.len() + 1;
+    while saved.iter().any(|name| name == &format!("Setting {at}")) {
+        at += 1;
+    }
+    format!("Setting {at}")
+}
+
 /// The two asks the settings row makes of the pass, which answers them with the dialog's values: save
 /// them under the name typed in the row, or delete the setting that name holds.
 const SAVE_SETTING: &str = "setting.save";
@@ -1010,7 +1024,13 @@ fn settings_row() -> Param {
             }
             // Delete takes away a setting the file keeps: a name not saved yet has nothing to delete.
             delete = clicked(&Button::new(tl!("Delete").to_string()).enabled(kept.iter().any(|name| *name == before)).show(ui));
-            if clicked(&Button::new(tl!("Save setting").to_string()).enabled(!chosen.trim().is_empty()).show(ui)) {
+            // Save with nothing typed still saves: the values are the point of the row, and the
+            // name is only what the file calls them. `marks_setting_name` gives the setting the
+            // next free "Setting n", the same rule a Save under a name already used follows.
+            let save = Button::new(tl!("Save setting").to_string())
+                .tooltip(tl!("Save these values under the name above, or under a new Setting n when it is empty"))
+                .show(ui);
+            if clicked(&save) {
                 cx.request_action(SAVE_SETTING);
             }
         });
@@ -1663,16 +1683,7 @@ impl PdfCraftApp {
     /// The name a Save with nothing typed gives the setting: the one the dialog last used, else a
     /// fresh `Setting n` that no saved name holds.
     fn marks_setting_name(&self) -> String {
-        let name = self.marks_setting.clone().unwrap_or_default();
-        if !name.trim().is_empty() {
-            return name.trim().to_owned();
-        }
-        let names = self.marks_setting_names();
-        let mut at = names.len() + 1;
-        while names.iter().any(|name| name == &format!("Setting {at}")) {
-            at += 1;
-        }
-        format!("Setting {at}")
+        setting_name(self.marks_setting.as_deref(), &self.marks_setting_names())
     }
 
     /// The names the row offers after a save or a delete: the dialog's list, and the name picked.
@@ -2275,5 +2286,23 @@ mod saved_settings_tests {
         assert_eq!(HeaderFooterRemembered::list(Some(broken)).len(), 1);
         assert!(HeaderFooterRemembered::list(Some("not json")).is_empty());
         assert!(HeaderFooterRemembered::list(None).is_empty());
+    }
+
+    /// Save with nothing typed: the row names the setting itself, so a setting holding nothing but
+    /// the margins and the page-number format can still be kept. This calls the rule itself.
+    #[test]
+    fn a_setting_kept_with_no_name_typed_gets_one() {
+        use super::setting_name;
+        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(setting_name(None, &[]), "Setting 1", "the first is Setting 1");
+        // A second save with nothing typed must not overwrite the first.
+        assert_eq!(setting_name(None, &names(&["Setting 1"])), "Setting 2");
+        // A number that is free is used, even when the list is longer than the gap.
+        assert_eq!(setting_name(None, &names(&["Setting 2", "Setting 3"])), "Setting 1");
+        // The name the dialog last used wins, so a plain Save updates what it came from instead
+        // of adding a setting on every press.
+        assert_eq!(setting_name(Some("Company header"), &names(&["Setting 1"])), "Company header");
+        // Spaces are not a name.
+        assert_eq!(setting_name(Some("   "), &names(&["Setting 1", "Setting 2"])), "Setting 3");
     }
 }
