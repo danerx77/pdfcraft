@@ -29,6 +29,9 @@ rem    --no-models      skip fetching the OCR models
 rem    --help           this text
 rem
 rem  See docs\building.md for the same steps by hand and for what each error means.
+rem
+rem  Keep this file's lines ending in CRLF (.gitattributes: `*.bat text eol=crlf`). cmd.exe finds
+rem  a label by line, and an LF batch file can stop at `The system cannot find the batch label`.
 rem ===========================================================================================
 
 rem A window opened by double-clicking closes the moment build.bat ends, taking the reason for a
