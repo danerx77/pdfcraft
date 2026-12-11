@@ -6,9 +6,10 @@ use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, ListDrag, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::drag;
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::ThumbnailSlider;
 
@@ -26,6 +27,22 @@ pub(super) struct GridCx<'a> {
 const ROTATE_CCW: usize = 0;
 const ROTATE_CW: usize = 1;
 const DELETE: usize = 2;
+
+/// A page drag that names the file it started in. `PageThumbnails` reports a reorder as keys, a
+/// gap and a copy flag (`ReorderMove`), with nothing saying which document the pages belong to, so
+/// a grid on another file's tab cannot tell a drag of its own rows from a drag of this file's, and
+/// refuses both. This is what closes the gap: the grid that starts a drag publishes it, and the
+/// tab strip reads it, so pages cross from one file to the other as they do in Acrobat — picked in
+/// one file's grid, dragged onto the other file's tab, and taken by that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedPageDrag {
+    /// The document the pages are read from.
+    pub from: pdfcraft_engine::DocId,
+    /// The pages, in display order, as the dragging grid shows them.
+    pub pages: Vec<usize>,
+    /// Whether the drag was a copy (the copy keys held).
+    pub copy: bool,
+}
 
 /// The grid's id: the press owner `PageThumbnails::id` takes and `cancel_page_drags` ends. One place builds it, so the
 /// two cannot drift; the pane key outlives `document_replaced`.
@@ -242,11 +259,19 @@ enum TabPick {
     Add,
     /// Close tab `at`.
     Close(usize),
+    /// Pages dragged from a grid were released over tab `at`: they join that file, at its end.
+    DropOn(usize),
 }
 
 /// The file tabs over the grid, and what was clicked: a tab, its ×, or the + at the end. This
 /// document is the first tab and its × closes Organize, as the grid's own Close does.
-fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engine::Session, own_name: &str) -> Option<TabPick> {
+fn organize_tabs(
+    ui: &mut egui::Ui,
+    view: &mut DocView,
+    session: &pdfcraft_engine::Session,
+    own_name: &str,
+    grid_list: Option<egui::Id>,
+) -> Option<TabPick> {
     // The strip follows the session's documents, this view's first; it is synced here so a file
     // opened or closed as a tab joins or leaves it without the Organize code watching for it.
     let open: Vec<(pdfcraft_engine::DocId, String, usize)> =
@@ -267,8 +292,17 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
             // The file's name, and its own × beside it: two buttons, so the tab reads as a tab
             // and the × is a target of its own.
             let label = Button::new(name.clone()).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
-            if label.show(ui).clicked() {
+            let shown = label.show(ui);
+            if shown.clicked() {
                 picked = Some(TabPick::Show(at));
+            }
+            // A page drag released over a tab hands those pages to that file, which is Acrobat's
+            // drag from page to page: pick them in one grid, drag them onto the other file's tab.
+            // The tab's own rect is asked rather than its hover, because the press the drag holds
+            // belongs to the grid, which keeps this bar from being the hovered control.
+            let over = ui.ctx().input(|i| i.pointer.latest_pos()).is_some_and(|p| shown.response.rect.contains(p));
+            if over && ui.ctx().input(|i| i.pointer.any_released()) && grid_list.is_some_and(|list| dragged_pages(ui.ctx(), list).is_some()) {
+                picked = Some(TabPick::DropOn(at));
             }
             let close = IconButton::new(IconId::new("close"))
                 .label(if at == 0 { tl!("Close Organize pages") } else { tl!("Close this file's tab") })
@@ -285,11 +319,58 @@ fn organize_tabs(ui: &mut egui::Ui, view: &mut DocView, session: &pdfcraft_engin
     picked
 }
 
+/// Where a running page drag is held, in egui's own memory: the grid that started it stores it
+/// each pass of the drag and forgets it when the button comes up, and the tab strip reads it as the
+/// pointer lets go over a tab. Keyed by nothing else, since only one drag runs at a time.
+const DRAG_KEY: &str = "organize-page-drag";
+
+/// Publish the pages `drag` carries as the drag in progress, which the tab strip reads.
+pub(crate) fn hold_drag(ctx: &egui::Context, drag: OwnedPageDrag) {
+    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new(DRAG_KEY), drag));
+}
+
+/// The pages the drag in progress carries, if any.
+///
+/// craft's own drag session names the rows and the collection they were grabbed in, and it runs
+/// from the grab to the release wherever the pointer goes, so a tab bar, drawn before the grid that
+/// started it, reads the drag it is about to receive. The note in egui's memory says which file
+/// those rows are pages of: the grid publishes it while the drag runs.
+pub(crate) fn dragged_pages(ctx: &egui::Context, list: egui::Id) -> Option<OwnedPageDrag> {
+    let rows = drag::active::<ListDrag<usize>>(ctx).filter(|rows| rows.list == list)?;
+    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::new(DRAG_KEY)))
+        .filter(|held| held.pages == rows.keys)
+}
+
+/// Forget the drag: its pages landed, or the button came up away from a tab.
+pub(crate) fn clear_drag(ctx: &egui::Context) {
+    ctx.memory_mut(|m| m.data.remove::<OwnedPageDrag>(egui::Id::new(DRAG_KEY)));
+}
+
 /// Bring tab `at` to the front. The bar's actions and the page commands stay this document's, so
 /// its selection and page are kept as they are; another file's grid is read-only, and that is
 /// the pick it is made with.
 fn resolve_tab(view: &mut DocView, at: usize) {
     view.organize_files.activate(at);
+}
+
+/// Pages dragged from one file's grid and released over a tab: they join that file, at its end,
+/// which is where a drop with no gap of its own lands. Acrobat's page-to-page drag, made with the
+/// tab strip as its target. Only the grid in front draws, so a tab that is not this document is
+/// reached by putting that file in front first; the pages then come from this document to it.
+fn drop_pages_on_tab(view: &mut DocView, drag: OwnedPageDrag, at: usize) {
+    let Some(to) = view.organize_files.files().get(at).map(|f| f.doc) else { return };
+    if to == drag.from || drag.pages.is_empty() {
+        return;
+    }
+    view.pending_action = Some(crate::canvas::ViewAction::OrganizeMove {
+        from: drag.from,
+        to,
+        pages: drag.pages,
+        at: usize::MAX,
+        // Handing a page to another file takes it out of this one, unless this one may not be
+        // assembled: then it is copied, and the file it came from keeps it.
+        copy: drag.copy,
+    });
 }
 
 /// Organize pages: the file tabs, the page operations bar and a thumbnail grid (Acrobat's Organize
@@ -344,13 +425,32 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     // a tab forward; the + adds a file; a tab's × closes it (this document's × closes Organize).
     let own_name = doc.name.clone();
     let mut close_tab = None;
-    if let Some(picked) = organize_tabs(cx.ui, view, cx.session, &own_name) {
+    // Read before the strip: the strip answers with the move when a drop lands, and the pages have
+    // to be taken from the drag it read. A page drag names the grid it started in, and the note in
+    // memory names the file those rows are pages of. The drag session outlives the release by a
+    // pass, so the strip, drawn first, still finds the drag on the pass the pointer comes up.
+    let grid_list = drag::active::<ListDrag<usize>>(cx.ui.ctx()).map(|drag| drag.list);
+    let dragged = grid_list.and_then(|list| dragged_pages(cx.ui.ctx(), list));
+    if let Some(picked) = organize_tabs(cx.ui, view, cx.session, &own_name, grid_list) {
         match picked {
             TabPick::Show(at) => {
                 resolve_tab(view, at);
                 return;
             }
             TabPick::Add => view.pending_action = Some(ViewAction::OrganizeAddFiles),
+            TabPick::DropOn(at) => {
+                if let Some(drag) = dragged {
+                    drop_pages_on_tab(view, drag, at);
+                    // This document took them, since its grid is the only one shown: the pages are
+                    // its to show now, so the grid comes back to the first tab.
+                    view.organize_files.activate(0);
+                } else {
+                    // The file that took them comes forward, so the pages are seen where they
+                    // landed, as Acrobat shows the document a drag was dropped on.
+                    resolve_tab(view, at);
+                }
+                return;
+            }
             TabPick::Close(at) => {
                 if at == 0 {
                     view.organize = false;
@@ -474,6 +574,19 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         if !open {
             cx.ui.data_mut(|d| d.insert_temp::<Option<Pos2>>(menu_id, None));
         }
+    }
+
+    // Publish what the running drag carries, so the tab strip can take a release over another
+    // file's tab as a move into that file. The rows are craft's drag session, live from the grab to
+    // the release; the copy flag is the move the release would make here, and while the pointer is
+    // over this grid that is the flag. Held, it is what the tab strip reads next pass. Let go, the
+    // session ends and the note goes with it.
+    let held = cx.ui.ctx().input(|i| i.pointer.any_down());
+    if let Some(rows) = drag::active::<ListDrag<usize>>(cx.ui.ctx()).filter(|rows| held && rows.list == id) {
+        let copy = out.drop_target.as_ref().is_some_and(|mv| mv.copy);
+        hold_drag(cx.ui.ctx(), OwnedPageDrag { from: view.id, pages: rows.keys.clone(), copy });
+    } else {
+        clear_drag(cx.ui.ctx());
     }
 }
 

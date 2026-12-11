@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
-use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
+use craft::pages::ui::{PageRangeChoices, PageRangeOptions, PageSource};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::contract::Show;
 use craft::ui::dialog::{DialogResult, dialog_id};
@@ -36,13 +36,30 @@ use crate::PdfCraftApp;
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
 
-/// The preview page's longer side, in points: A4's 842pt scaled to a pane this dialog can show
-/// without being taller than the screen. The sample is drawn at 1:1 with what OK prints — the
-/// margins, the paper and the page-number format are the job's, only the size is the pane's — so
-/// the header and footer read at the size they will print, which is what makes the sample worth
-/// looking at. craft-ui clips a document preview to 35% of the window's height; this side is what
-/// that leaves on an ordinary screen, and the texture is rendered for it at the display's density.
+/// The preview page's longer side, in points, for the dialogs whose sample sits under their rows as
+/// a thumbnail: A4's 842pt scaled to a pane the dialog shows without being taller than the screen.
+/// craft-ui clips such a pane to 45% of the window's width and 35% of its height, so a texture
+/// rendered larger than this would only be scaled back down.
 const PREVIEW_SIDE: f32 = 260.0;
+
+/// The room the header and footer dialog opens in. Its sample stands beside its rows, as
+/// production's does, at the size the page prints at, so the window is a document's shape: tall
+/// enough for the rows, wide enough for the page next to them. The user may stretch it.
+const PREVIEW_DIALOG: egui::Vec2 = vec2(1020.0, 820.0);
+
+/// The least the header and footer dialog may be made: a page this small is still a page.
+const PREVIEW_LEAST: egui::Vec2 = vec2(760.0, 620.0);
+
+/// How many texture pixels one point of a page is worth for `kind`: the header and footer sample is
+/// the page at 1:1, so a header shows at the size it prints at and the pane's zoom row reads 100%
+/// where the page is whole — production's sample opens at that view. The other marks' samples sit
+/// under their rows as thumbnails of `PREVIEW_SIDE`, which is all the room they are given.
+fn render_scale(kind: MarkKind, page: (f32, f32), ppp: f32) -> f32 {
+    match kind {
+        MarkKind::HeaderFooter => ppp,
+        _ => PREVIEW_SIDE * ppp / page.0.max(page.1).max(1.0),
+    }
+}
 
 /// How many pages a job checks for a backdrop of their own, so a long document is checked in
 /// steps and never stalls the dialog.
@@ -1351,10 +1368,13 @@ impl MarksPreview {
                 }
             }
         }
-        // At the preview's size in pixels.
+        // At the sample's size in pixels: the page at 1:1 for a header and footer, a thumbnail of
+        // `PREVIEW_SIDE` for the marks whose sample sits under the rows.
+        let ppp = ctx.pixels_per_point();
         let want = |over: bool, p: usize| {
             let size = doc.info.pages.get(p)?;
-            let scale = PREVIEW_SIDE * ctx.pixels_per_point() / size.width.max(size.height).max(1.0);
+            let page = (f32::try_from(size.width).unwrap_or(f32::MAX), f32::try_from(size.height).unwrap_or(f32::MAX));
+            let scale = render_scale(self.kind, page, ppp);
             Some(((doc.id, doc.edit_generation(), removed, over, p, (scale * 1000.0) as u32), scale))
         };
         let (shown, _) = want(false, page)?;
@@ -1389,7 +1409,12 @@ impl MarksPreview {
             return None;
         }
         let picture = match self.pictures.get(&shown) {
-            Some(handle) => PreviewState::Ready(egui::load::SizedTexture::from_handle(handle)),
+            // The texture is rendered in pixels at the display's density, and the pane places it by
+            // its size in points. Handing over the pixel count instead would put a picture larger
+            // than the well into it, and craft-ui settles that by clamping the offset only — the
+            // page would be drawn past the pane's edges and clipped, which reads as a blank page on
+            // a high-density display.
+            Some(handle) => PreviewState::Ready(points_of(egui::load::SizedTexture::from_handle(handle), ctx.pixels_per_point())),
             None => PreviewState::Pending(None),
         };
         let over = want(true, page).and_then(|(k, _)| self.pictures.get(&k)).map(egui::TextureHandle::id);
@@ -1409,7 +1434,8 @@ impl MarksPreview {
         page: usize,
     ) -> Option<egui::TextureId> {
         let size = doc.info.pages.get(page)?;
-        let scale = PREVIEW_SIDE * ctx.pixels_per_point() / size.width.max(size.height).max(1.0);
+        let page_size = (f32::try_from(size.width).unwrap_or(f32::MAX), f32::try_from(size.height).unwrap_or(f32::MAX));
+        let scale = render_scale(self.kind, page_size, ctx.pixels_per_point());
         self.glass.texture(ctx, doc, replace.then_some(self.kind), replace_backdrops, page, scale)
     }
 
@@ -1454,13 +1480,44 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
         let _ = store.state(ctx, source, &p, &request, Priority::NEAR);
     }
     match store.state(ctx, source, &page, &request, Priority::VISIBLE) {
-        TextureState::Ready(texture) => PreviewState::Ready(texture.sized()),
+        TextureState::Ready(texture) => PreviewState::Ready(points_of(texture.sized(), ppp)),
         TextureState::Failed { .. } => PreviewState::Failed(tl!("The page can't be previewed").into()),
         other => match other.shown() {
-            Some(texture) => PreviewState::Ready(texture.sized()),
+            Some(texture) => PreviewState::Ready(points_of(texture.sized(), ppp)),
             None => PreviewState::Pending(None),
         },
     }
+}
+
+/// The picture of `page` at 1:1: a point of the page is a point of the screen, so the page shows as
+/// it prints and the pane's zoom row reads 100% where it is whole. The picture is asked at the page's
+/// own longer side times the display's density, so the render is as sharp at 100% as the screen is;
+/// the page's own size is what the pane is given, since a texture side is rounded up to a whole
+/// number of pixels and a sample a few points too large is no longer 1:1.
+fn page_at_scale(ctx: &egui::Context, source: &impl PageSource, page: usize, near: &[usize]) -> PreviewState {
+    let ppp = ctx.pixels_per_point();
+    let size = source.page_size(page);
+    let longest = size.width.max(size.height).max(1.0) as f32;
+    let request = ThumbRequest::for_cell(longest, ppp);
+    let store = Thumbnails::<usize>::in_context(ctx, "marks-sample", ThumbnailOptions::new().max_side(request.side));
+    // The page on either side too, so a page step does not wait for a render.
+    for &p in near {
+        let _ = store.state(ctx, source, &p, &request, Priority::NEAR);
+    }
+    match store.state(ctx, source, &page, &request, Priority::VISIBLE) {
+        TextureState::Failed { .. } => PreviewState::Failed(tl!("The page can't be previewed").into()),
+        // The page's own size in points, not the texture's: a texture side is rounded up to a
+        // multiple of 16 pixels, and a sample a few points too large is no longer 1:1.
+        state => match state.shown() {
+            Some(texture) => PreviewState::Ready(egui::load::SizedTexture::new(texture.sized().id, vec2(size.width as f32, size.height as f32))),
+            None => PreviewState::Pending(None),
+        },
+    }
+}
+
+/// A picture given in pixels, as the pane places it: its size in points.
+fn points_of(texture: egui::load::SizedTexture, ppp: f32) -> egui::load::SizedTexture {
+    egui::load::SizedTexture::new(texture.id, texture.size / ppp.max(1.0))
 }
 
 /// Where the preview draws Source ▸ File's picture: over the page; behind it, on the page's
@@ -1653,9 +1710,16 @@ impl PdfCraftApp {
                     }
                 });
             if kind == MarkKind::HeaderFooter {
-                // A sample wide enough to read the header at, without enlarging the other
-                // document dialogs that share this preview.
-                dialog = dialog.document_preview_width(PREVIEW_SIDE);
+                // The pane beside the rows, as production shows it, and the page at 1:1 in it: the
+                // dialog's own zoom row steps the view, so 100% is the page as it prints, with a
+                // header at the size it prints at. A document preview under the rows is capped by
+                // the framework at a share of the window and cannot be zoomed at all, which is why
+                // this dialog alone takes the pane beside its rows.
+                dialog = dialog
+                    .layout(craft::ui::patterns::form_dialogs::ParamLayout::Beside)
+                    // The window: a page beside the rows needs a document's shape, and the user
+                    // may stretch it, the pane taking what the rows leave.
+                    .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(PREVIEW_DIALOG).min_size(PREVIEW_LEAST)));
             }
             if let Some(reason) = &notes.reason {
                 dialog = dialog.ok_reason(reason.clone().into());
@@ -1905,6 +1969,11 @@ impl PdfCraftApp {
         let near: Vec<usize> = back.into_iter().chain(next).collect();
         let (picture, over) = match preview.unmarked_picture_for(ctx, doc, d.replace, d.removed_alone(kind), target, &near) {
             Some(layers) => layers,
+            // Add draws the page from the thumbnails, which is the page at a sample's size; the
+            // header and footer asks for it at 1:1 instead, so its sample is the page as it prints.
+            // A header and footer's page at 1:1 for its sample; the other marks' as the thumbnail
+            // their smaller pane shows.
+            None if kind == MarkKind::HeaderFooter => (page_at_scale(ctx, &source, target, &near), None),
             None => (thumbnail_picture(ctx, &source, target, &near), None),
         };
         let tint =
