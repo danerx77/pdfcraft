@@ -166,32 +166,58 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
     }
 }
 
-/// The grid for another tab's file: its pages, read here, where a double-click on a page brings it
-/// into this view's document. Nothing else changes that file from here — its own order and edits
-/// belong to its own tab, which is where that file's Organize is.
+/// The grid for another tab's file: its pages, read here, plus the button that moves this file's
+/// picked pages into it.
+///
+/// The grid stays read-only because the tile grid cannot carry a page drag from one grid to
+/// another: it takes an `OsFiles` drop and its own reorder, and a page drag reports keys and a gap
+/// with nothing naming the file it came from (`ReorderMove`), so the cursor is the forbidden one
+/// and the release does nothing. Acrobat's drag from page to page is therefore the button below,
+/// which says in words what the drag cannot carry and runs the same edit the drag would.
 fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
     let count = doc.info.pages.len();
     // The tab shows the file whole: a page that left it was deleted from it, so the document is
     // the only record of which pages there are.
     let pages = super::pictures::TabPages::new(cx.session, doc.id);
-    Text::new(tl!("Double-click a page to copy it into this file.")).show(cx.ui);
-    let mut picked = Selection::new(Vec::new(), None, None);
-    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked, 0, DataColor::new(egui::Color32::WHITE))
+    let picked = view.target_pages();
+    // Taking pages out of this file is a change to it: one that may not be assembled is only
+    // copied, and the file the pages came from is kept whole.
+    let source_editable = cx.session.get(view.id).is_some_and(|d| d.allows_assembly());
+    let name = doc.name.clone();
+    let label = match picked.len() {
+        0 => tl!("Pick pages in the first tab to move them here").to_string(),
+        1 => crate::i18n::fmt(tl!("Move page {p} into {name}"), &[("p", &(picked[0] + 1).to_string()), ("name", &name)]),
+        k => crate::i18n::fmt(tl!("Move {n} pages into {name}"), &[("n", &k.to_string()), ("name", &name)]),
+    };
+    let hint = craft::ui::contract::TooltipSpec::new(tl!("Take the pages picked in the first tab out of that file and add them at the end of this one"));
+    if Button::new(label).variant(Variant::SECONDARY).enabled(!picked.is_empty()).tooltip(hint).show(cx.ui).clicked() {
+        view.pending_action = Some(crate::canvas::ViewAction::OrganizeMove {
+            from: view.id,
+            to: doc.id,
+            pages: picked,
+            at: usize::MAX,
+            copy: !source_editable,
+        });
+        return;
+    }
+    Text::new(tl!("Or double-click a page here to take it into this file.")).show(cx.ui);
+    let mut picked_here = Selection::new(Vec::new(), None, None);
+    let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked_here, 0, DataColor::new(egui::Color32::WHITE))
         .id(organize_grid_id(view).with(doc.id))
         .arrangement(ThumbnailArrangement::Organize)
-        // Read-only: nothing here edits that file, and only the page asked for is taken over.
+        // Read-only: nothing here edits that file, and only the pages asked for are taken over.
         .editable(false)
         .size(&mut *cx.zoom)
         .middle_button(MiddleButton::Pan)
         .show(cx.ui);
     view.middle_scrolling = out.auto_scrolling;
     for event in out.events {
-        // One page, or the run selected, goes to the end of this document; a double-click is the
-        // whole gesture, so an accidental drag never moves pages between files.
+        // One page, or the run picked here, joins this view's document at the end; a double-click
+        // is the whole gesture, so an accidental drag never moves pages between files.
         if let ThumbnailEvent::Activate(page) = event
             && page < count
         {
-            let mut pages = picked.items.iter().copied().filter(|k| *k < count).collect::<Vec<_>>();
+            let mut pages = picked_here.items.iter().copied().filter(|k| *k < count).collect::<Vec<_>>();
             if !pages.contains(&page) {
                 pages.push(page);
             }
@@ -202,8 +228,6 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut 
                 to: view.id,
                 pages,
                 at: usize::MAX,
-                // Taking pages out of a file is a change to it: one that may not be assembled is
-                // only copied, and the user keeps it whole.
                 copy: !doc.allows_assembly(),
             });
         }

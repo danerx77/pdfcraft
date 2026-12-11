@@ -12128,6 +12128,40 @@ fn organize_steps_between_two_files_as_tabs() {
     assert_eq!(h.state().session.get(second).map(|d| d.info.pages.len()), Some(3));
 }
 
+/// The button under another file's grid moves the pages picked in the first tab into that file:
+/// the drop a drag between two grids cannot make, run as the same `OrganizeMove` edit.
+#[test]
+fn the_button_under_another_files_grid_moves_the_picked_pages_into_it() {
+    let mut h = harness(3, |app| {
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app.open_bytes(&egui::Context::default(), "second.pdf", None, fixture(4)).expect("the second file opens");
+        app.views[0].organize_files.activate(0);
+    });
+    h.run_steps(4);
+    let files = h.state().views[0].organize_files.files().to_vec();
+    let (first, second) = (files[0].doc, files[1].doc);
+    // Page 2 of this file is the one picked, and the other file's tab is in front: what the
+    // button reads and what it takes.
+    h.state_mut().views[0].select_pages(&[1]);
+    h.state_mut().views[0].organize_files.activate(1);
+    h.run_steps(2);
+    let target = h.state().views[0].target_pages();
+    assert_eq!(target, vec![1], "the pick is the first tab's, not the other file's");
+    h.state_mut().views[0].pending_action = Some(pdfcraft_ui_egui::canvas::ViewAction::OrganizeMove {
+        from: first,
+        to: second,
+        pages: target,
+        at: usize::MAX,
+        copy: false,
+    });
+    h.run_steps(4);
+    let h_state = h.state();
+    assert_eq!(h_state.session.get(second).map(|d| d.info.pages.len()), Some(5), "the page arrived in the other file");
+    assert_eq!(h_state.session.get(first).map(|d| d.info.pages.len()), Some(2), "and left this one");
+    // The tab still shows the other file, which took the page at its end.
+    assert!(h_state.views[0].organize_files.holds(second));
+}
+
 /// A tab's × closes the tab, and the first tab's × closes Organize itself.
 #[test]
 fn organize_tabs_close_one_file_or_the_whole_grid() {
