@@ -302,9 +302,13 @@ set "I18N_REV="
 if exist "%ROOT%\craft-i18n.rev" set /p I18N_REV=<"%ROOT%\craft-i18n.rev"
 if not defined I18N_REV echo     warning: craft-i18n.rev is missing, so the interface stays in English.
 if not defined I18N_REV goto i18n_done
+rem The clone and the checkout each answer once, into a flag: `if errorlevel 1 echo` sets
+rem errorlevel itself, so a second `if errorlevel 1 goto` after it reads the echo's, not git's.
 call git clone --filter=blob:none --no-checkout https://github.com/storytold/craft-i18n "%ROOT%\..\craft-i18n"
-if errorlevel 1 echo     warning: craft-i18n could not be cloned; the interface stays in English.
-if errorlevel 1 goto i18n_done
+set "I18N_OK=1"
+if errorlevel 1 set "I18N_OK="
+if not defined I18N_OK echo     warning: craft-i18n could not be cloned; the interface stays in English.
+if not defined I18N_OK goto i18n_done
 call git -C "%ROOT%\..\craft-i18n" checkout --quiet %I18N_REV%
 if errorlevel 1 echo     warning: craft-i18n has no commit %I18N_REV%; the interface stays in English.
 :i18n_present
@@ -496,8 +500,12 @@ if not exist "%VCVARS%" echo     note: vcvars64.bat is not there; building with 
 if not exist "%VCVARS%" exit /b 0
 echo     setting up the Visual Studio environment with vcvars64.bat
 call "%VCVARS%" >nul 2>&1
-if errorlevel 1 echo     note: vcvars64.bat failed; building with whatever this shell has
-if errorlevel 1 exit /b 0
+rem One read of the answer: `if errorlevel 1 echo` sets errorlevel itself, so a second test
+rem after it asks about the echo, not about vcvars64.
+if errorlevel 1 (
+  echo     note: vcvars64.bat failed; building with whatever this shell has
+  exit /b 0
+)
 echo     ok: the C++ compiler and linker are on PATH
 exit /b 0
 
