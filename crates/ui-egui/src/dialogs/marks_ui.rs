@@ -36,7 +36,11 @@ use crate::PdfCraftApp;
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
 
-/// The preview page's longer side, in points.
+/// The preview page's longer side, in points. The pane that shows it is 142.5 across and 4/3 as
+/// tall, and craft-ui clips a document preview to 35% of the window's height, so a larger sample
+/// would be cut back to this size on any ordinary screen while making the dialog demand more
+/// room. The texture is rendered at this side and scaled by the display's density, so the text on
+/// it is sharp at the size it is shown.
 const PREVIEW_SIDE: f32 = 190.0;
 
 /// How many pages a job checks for a backdrop of their own, so a long document is checked in
