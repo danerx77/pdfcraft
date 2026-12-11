@@ -15,6 +15,7 @@ rem    --with-fonts     clone craft-fonts beside the repository first, for the J
 rem    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 rem    --install-deps   install missing prerequisites with winget, without asking
 rem    --no-models      skip fetching the OCR models
+rem    --fast           compile the tests quickly: debug settings, no LTO, many codegen units
 rem    --help           this text
 rem
 rem  The tests are the whole workspace (cargo test --workspace --no-fail-fast), so a few of them
@@ -49,6 +50,7 @@ echo    --with-fonts     clone craft-fonts beside the repository first, for the 
 echo    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 echo    --install-deps   install missing prerequisites with winget, without asking
 echo    --no-models      skip fetching the OCR models
+echo    --fast           compile the tests quickly: debug settings, no LTO, many codegen units
 echo    --help           this text
 echo.
 echo  build.bat alone builds the app and runs no tests.

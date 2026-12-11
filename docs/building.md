@@ -102,6 +102,8 @@ build.bat --install-deps      :: install missing prerequisites with winget, then
 build.bat --with-fonts        :: clone craft-fonts beside the repo first (a git clone)
 build.bat --with-i18n         :: clone craft-i18n beside the repo first (a git clone)
 build.bat --run               :: launch target\release\pdfcraft.exe when it is built
+build.bat --fast              :: compile quickly (debug settings); shares target\debug
+build.bat --fast --watch      :: rebuild what each saved change touched, until Ctrl+C
 build-test.bat                :: build and run the workspace tests (a script of its own)
 build-menu.bat                :: pick any of the above from a menu (for a double-click)
 ```
@@ -116,8 +118,8 @@ build-menu.bat app --debug --no-pause   :: the debug app, nothing asked, no key 
 ```
 
 It runs with the Command Prompt's own tools only (no PowerShell), so a machine with a fresh
-Windows can start it. If Windows Defender's "controlled folder access" blocks the build folder,
-it says so, with the folder to allow.
+Windows can start it. If Windows Defender's "controlled folder access" blocks the build
+folder, it says so, with the folder to allow.
 
 The summary prints the program's path only once the program is there, with its size and the time it
 was written, so a copy left over from an earlier build is told apart from the one this run wrote,
@@ -149,6 +151,50 @@ The first build compiles the whole workspace (a few hundred crates) and takes 10
 modern machine; later builds are incremental. With little free disk space, use the opt-in
 `low-disk` profile (`cargo build --profile low-disk -p pdfcraft-cli`, see
 [`docs/development.md`](development.md#low-disk-cargo-profile)).
+
+### A quick rebuild while changing code
+
+`cargo` already rebuilds only the crates a change touched, so a second build compiles a few
+crates and links, not the workspace. What makes a rebuild slow is the release profile:
+`lto = "thin"` and `codegen-units = 1` (see the root `Cargo.toml`) hand one crate at a time to
+the compiler and then optimise across crate boundaries. That is the right trade for a build
+you ship and the wrong one for a build you repeat all day, so `build.bat` has two options for
+the second case:
+
+```bat
+build.bat --fast              :: debug settings: no LTO, many codegen units, ~2-4x quicker
+build.bat --fast --watch      :: the same, and again after every saved change, until Ctrl+C
+```
+
+`--fast` is the debug profile, so it shares `target\debug` with `--debug` and neither adds a
+build folder of its own: switching between them costs no second compile, and `--release`
+and the program it makes are left exactly as they are. The program from a fast build runs
+slower than a release build; that is the trade, and the banner says so.
+
+`--watch` builds once, then looks at the newest write time under `crates` and `apps` every
+couple of seconds and rebuilds through the normal step (same log, same progress lines, same
+error report) when it moves. Two writes in a row within a moment are treated as one so a
+save is built once. It stops on Ctrl+C, or when a build fails: a broken tree that rebuilds
+a failure every few seconds is worse than one that stops and says what is wrong. Add `--run`
+to watch and restart the app each time instead of only building it.
+
+### Why `target` grows to tens of gigabytes
+
+A workspace this size keeps every intermediate file Cargo and the linker write: object
+files, the rlibs of a few hundred crates, the incremental-compilation cache of the debug
+profile, and the linked program. `--release`, `--debug` and any custom profile each get their
+own folder (`target\release`, `target\debug`, `target\<profile>`), so building in more than
+one profile multiplies the space. Twenty-odd gigabytes after a release build of a tree this
+size is expected, not a leak.
+
+To take the space back, remove the folder for the profile you do not need rather than the
+whole `target` (which throws away the other profile's work too):
+
+```bat
+cargo clean --profile release   :: target\release only
+cargo clean --profile dev       :: target\debug only
+cargo clean                     :: everything, and the next build starts from nothing
+```
 
 Debug builds are much faster to compile and are what you want while changing code:
 

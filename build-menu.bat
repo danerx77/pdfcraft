@@ -66,6 +66,8 @@ echo   4  Both                       app and cli
 echo   5  Everything, and run it     the app, then start it
 echo   6  The tests                  build-test.bat: cargo test --workspace
 echo   7  Check the prerequisites    builds nothing
+echo   8  The app, fast             quick to compile, slower to run (shares target\debug)
+echo   9  Watch and rebuild         the app, rebuilt as you save files; Ctrl+C ends it
 echo   0  Leave it
 echo.
 
@@ -74,7 +76,7 @@ goto have_what
 
 :ask_what
 set "PICK="
-set /p "PICK=Your choice [1-7, 0 to leave; Enter is 1]: "
+set /p "PICK=Your choice [1-9, 0 to leave; Enter is 1]: "
 if not defined PICK ( set "WHAT=app" & goto have_what )
 if "%PICK%"=="0" goto nothing
 if "%PICK%"=="1" ( set "WHAT=app" & goto have_what )
@@ -84,7 +86,9 @@ if "%PICK%"=="4" ( set "WHAT=all" & goto have_what )
 if "%PICK%"=="5" ( set "WHAT=app" & set "RUN_AFTER=1" & goto have_what )
 if "%PICK%"=="6" ( set "WHAT=tests" & goto have_what )
 if "%PICK%"=="7" ( set "WHAT=check" & goto have_what )
-echo  "%PICK%" is not one of the numbers; type a number from 0 to 7.
+if "%PICK%"=="8" ( set "WHAT=app" & set "FAST=1" & set "PROFILE=debug" & goto have_what )
+if "%PICK%"=="9" ( set "WHAT=app" & set "WATCH=1" & set "PROFILE=debug" & goto have_what )
+echo  "%PICK%" is not one of the numbers; type a number from 0 to 9.
 goto ask_what
 
 :have_what
@@ -110,7 +114,11 @@ rem The tests have a script of their own (build-test.bat), and it takes build.ba
 if /I "%WHAT%"=="tests" goto run_tests
 set "ARGS="
 if /I not "%WHAT%"=="app" set "ARGS=%WHAT%"
-if /I "%PROFILE%"=="debug" set "ARGS=%ARGS% --debug"
+rem --fast and --watch already mean debug settings and share target\debug, so the profile is
+rem not asked for again and --debug is not added on top of them.
+if defined FAST set "ARGS=%ARGS% --fast"
+if defined WATCH set "ARGS=%ARGS% --watch"
+if not defined FAST if /I "%PROFILE%"=="debug" set "ARGS=%ARGS% --debug"
 if defined RUN_AFTER set "ARGS=%ARGS% --run"
 if defined NO_PAUSE set "PDFCRAFT_NO_PAUSE=1"
 echo.

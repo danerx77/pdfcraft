@@ -26,6 +26,10 @@ rem    --with-fonts     clone craft-fonts beside the repository first, for the J
 rem    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 rem    --install-deps   install missing prerequisites with winget, without asking
 rem    --no-models      skip fetching the OCR models
+rem    --fast           compile quickly: debug settings, no LTO, many codegen units. The app
+rem                     runs slower; the release build is untouched. Shares target\debug.
+rem    --watch          after a successful build, wait for a source file to change and build
+rem                     only what that changed, until Ctrl+C. Ends when the build fails.
 rem    --help           this text
 rem
 rem  See docs\building.md for the same steps by hand and for what each error means.
@@ -72,6 +76,10 @@ set "WITH_FONTS="
 set "WITH_I18N="
 set "INSTALL_DEPS="
 set "FETCH_MODELS=1"
+set "FAST="
+set "WATCH="
+set "WATCHED_AT="
+set "WATCHED_SOURCE="
 rem The build script that started this run, told to the copy inside `cmd /c` above so it can warn
 rem when an old build.bat is what ran. A script is read from disk as it goes, so a copy replaced
 rem while it runs can pick up lines from the new file mid-step: a run of the old script then does
@@ -97,6 +105,8 @@ if /I "%~1"=="--with-fonts"  goto arg_fonts
 if /I "%~1"=="--with-i18n"   goto arg_i18n
 if /I "%~1"=="--install-deps" goto arg_install
 if /I "%~1"=="--no-models"   goto arg_nomodels
+if /I "%~1"=="--fast"        goto arg_fast
+if /I "%~1"=="--watch"       goto arg_watch
 echo  warning: "%~1" is not an option build.bat knows, so it is ignored; build.bat --help lists them.
 goto arg_next
 :arg_app
@@ -140,6 +150,18 @@ set "INSTALL_DEPS=1"
 goto arg_next
 :arg_nomodels
 set "FETCH_MODELS="
+goto arg_next
+:arg_fast
+rem Debug settings are what make a rebuild quick, so --fast is the debug profile: sharing
+rem target\debug with --debug means the two fill one build folder instead of two, and the
+rem release build and the program it makes are left exactly as they are.
+set "FAST=1"
+set "PROFILE=debug"
+set "PROFILE_FLAG="
+goto arg_next
+:arg_watch
+set "WATCH=1"
+goto arg_next
 :arg_next
 shift
 goto parse
@@ -154,6 +176,9 @@ set "EXITCODE=0"
 echo.
 echo ==============================================================================
 echo  PdfCraft Windows build  -  %KIND%, %PROFILE%
+if defined FAST echo  Fast rebuild: debug settings, so this program runs slower than a release build.
+if defined FAST echo  target\debug is shared with --debug, so the two never fill the disk twice.
+if defined WATCH echo  Watch mode: after a successful build this window rebuilds as files change, until Ctrl+C.
 echo ==============================================================================
 rem A build.bat replaced while it runs: say so, and name the line that is not this file's. The
 rem reload only shows when a line reached after the replacement differs, which is why the marker is
@@ -311,8 +336,11 @@ set "LOCKED_FAILED="
 
 rem ---- the OCR models ------------------------------------------------------------------------
 if not defined FETCH_MODELS goto models_skipped
+call :step "Checking the OCR models, which Scan and OCR needs"
+rem Both files present is the whole answer: asking the downloader every run spends a minute
+rem starting cargo xtask on a checkout that already has them.
+if exist "%ROOT%\assets\models\text-detection.onnx" if exist "%ROOT%\assets\models\text-recognition.onnx" goto models_here
 call :step "Fetching the OCR models, which Scan and OCR needs"
-if exist "%ROOT%\assets\models\text-detection.onnx" if exist "%ROOT%\assets\models\text-recognition.onnx" goto models_present
 call :fetch_models
 if not errorlevel 1 goto models_fetched
 set "FAILED="
@@ -324,7 +352,8 @@ goto models_done
 :models_fetched
 call :model_sizes
 goto models_done
-:models_present
+:models_here
+echo     ok: both files are already in assets\models, so nothing is downloaded
 call :model_sizes
 goto models_done
 :models_skipped
@@ -345,6 +374,7 @@ goto built
 :built
 echo.
 call :step "Built"
+if defined WATCH goto watch_loop
 if /I "%KIND%"=="app" call :report "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "the desktop app"
 if /I "%KIND%"=="cli" call :report "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "the command-line tool"
 if /I "%KIND%"=="all" call :report "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "the desktop app"
@@ -368,6 +398,88 @@ goto summary
 call :step "Every prerequisite is present; nothing was built, as asked"
 echo     run build.bat app to build, or build.bat --help for the options
 goto summary
+
+rem ===========================================================================================
+rem  --watch: build once, then wait for a source file to change and build again.
+rem
+rem  cargo already rebuilds only what a change touched; this loop only saves starting it by
+rem  hand, and reuses :run_cargo so the log, the progress lines and the error report are the
+rem  same as a normal build. It ends on Ctrl+C, or when a build fails: a broken tree that keeps
+rem  rebuilding every few seconds is worse than one that stops and says what is wrong.
+rem ===========================================================================================
+:watch_loop
+if defined RUN_AFTER if not defined STARTED call :watch_start
+echo.
+call :step "Watching for a change to a source file"
+if defined RUN_AFTER echo     --run is on: the app is closed and started again after each rebuild.
+if not defined RUN_AFTER echo     the built program is not started; add --run to start it after each rebuild.
+call :watch_mark
+:watch_wait
+rem Two seconds, the shortest wait ping can do without the countdown it prints.
+ping -n 3 127.0.0.1 >nul 2>nul
+call :watch_stamp
+if "%WATCHED_AT%"=="%WATCHED_SOURCE%" goto watch_wait
+rem A file that has only just changed may still be being written, and a build started then reads
+rem half of it and fails. The reading that changed is kept, the tree is read once more, and the
+rem change counts only when the two agree: one save, one build.
+set "WATCHED_SEEN=%WATCHED_AT%"
+ping -n 3 127.0.0.1 >nul 2>nul
+call :watch_stamp
+if not "%WATCHED_AT%"=="%WATCHED_SEEN%" goto watch_wait
+echo.
+echo ==============================================================================
+echo  A source file changed at %TIME:~0,8%, so this builds what it touched.
+echo ==============================================================================
+set "FAILED="
+set "FAILED_STEP="
+if /I "%KIND%"=="app" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft
+if /I "%KIND%"=="cli" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft-cli
+if /I "%KIND%"=="all" call :run_cargo build %PROFILE_FLAG% --locked -p pdfcraft -p pdfcraft-cli
+if defined FAILED goto watch_failed
+if /I "%KIND%"=="app" call :report "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "the desktop app"
+if /I "%KIND%"=="cli" call :report "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "the command-line tool"
+if /I "%KIND%"=="all" call :report "%TARGETDIR%\%PROFILE%\pdfcraft.exe" "the desktop app"
+if /I "%KIND%"=="all" call :report "%TARGETDIR%\%PROFILE%\pdfcraft-cli.exe" "the command-line tool"
+call :watch_start
+goto watch_loop
+:watch_failed
+echo.
+echo     the build failed, so watching stops here: a tree that keeps rebuilding a failure every
+echo     few seconds is worse than one that waits. Fix what is above and run build.bat again.
+goto summary
+
+rem Start the app for --run, and only when it asks to: the first start happens once (STARTED, so
+rem the first look does not start it twice), and each rebuild replaces the copy it started,
+rem because a running app holds its own image and Windows cannot replace that file on disk.
+:watch_start
+if not defined RUN_AFTER exit /b 0
+if /I "%KIND%"=="cli" exit /b 0
+if not exist "%TARGETDIR%\%PROFILE%\pdfcraft.exe" exit /b 0
+if defined STARTED taskkill /IM pdfcraft.exe /F >nul 2>nul
+set "STARTED=1"
+echo     ^> "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+start "" /D "%TARGETDIR%\%PROFILE%" "%TARGETDIR%\%PROFILE%\pdfcraft.exe"
+exit /b 0
+
+rem The newest write time under crates and apps, and the file it belongs to. `dir /b /s /a-d`
+rem lists every file in the folders given, newest first, so the first line is the answer and the
+rem loop only has to keep it. A timestamp has one-second resolution, which is why the file name
+rem travels with it: two files written in the same second still compare differently.
+:watch_stamp
+set "WATCHED_AT="
+set "WATCHED_NEW="
+for /f "usebackq delims=" %%L in (`dir /b /s /a-d /o-d "%ROOT%\crates\*.rs" "%ROOT%\apps\*.rs" "%ROOT%\crates\*.toml" "%ROOT%\apps\*.toml" 2^>nul`) do (
+  if not defined WATCHED_NEW set "WATCHED_NEW=%%L"
+  if not defined WATCHED_AT set "WATCHED_AT=%%~tL"
+)
+if defined WATCHED_NEW set "WATCHED_AT=%WATCHED_AT% %WATCHED_NEW%"
+exit /b 0
+
+rem What the tree looked like once the build finished: the first change is measured from here.
+:watch_mark
+call :watch_stamp
+set "WATCHED_SOURCE=%WATCHED_AT%"
+exit /b 0
 
 rem ===========================================================================================
 rem  helpers
@@ -858,6 +970,9 @@ echo    --with-fonts     clone craft-fonts beside the repository first, for the 
 echo    --with-i18n      clone craft-i18n beside the repository first, for the translated interface
 echo    --install-deps   install missing prerequisites with winget, without asking
 echo    --no-models      skip fetching the OCR models
+echo    --fast           compile quickly: debug settings, no LTO, many codegen units; the app
+echo                     runs slower and target\debug is shared with --debug
+echo    --watch          keep rebuilding as source files change, until Ctrl+C
 echo    --help           this text
 echo.
 echo  docs\building.md has the same steps by hand and what each error means.
