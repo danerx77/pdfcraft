@@ -410,7 +410,7 @@ fn spring_loaded(ctx: &egui::Context, at: usize) -> bool {
 ///
 /// The grid draws equal cards: every page gets one at the card thumbnail times the zoom, with a
 /// caption under it and, in Organize, the action band, and they wrap into the columns the width
-/// takes. `craft::tile_grid::arrange` makes that arrangement from the same settings the grid gives
+/// takes. `craft::ui::tile_grid::arrange` makes that arrangement from the same settings the grid gives
 /// it, so the cards here are the ones it draws — one source for both the place a release takes and
 /// the bar that marks it.
 fn page_cards(ui: &egui::Ui, grid: Rect, count: usize, zoom: f64) -> Vec<Rect> {
@@ -423,14 +423,16 @@ fn page_cards(ui: &egui::Ui, grid: Rect, count: usize, zoom: f64) -> Vec<Rect> {
     let pad = tokens.space.pad.control;
     let line = tokens.typography.get(craft::theme::TypeRole::BodyStrong).line_height;
     let band = control.height;
-    let around = craft::tile_grid::Around::new(band + control.icon, band + control.icon, band, band + pad + line + pad);
+    let around = craft::ui::tile_grid::Around::new(band + control.icon, band + control.icon, band, band + pad + line + pad);
     let side = tokens.size.thumb.card * zoom as f32;
     // `GridSizes::of` and `spacing`: a card grid's gap is the section one, and a captioned tile keeps
     // the inline gap at the content's edge.
-    let spacing = craft::tile_grid::ArrangeSpacing::new(tokens.space.gap.section, tokens.space.gap.inline, 0.0);
-    // Every page is fitted into one portrait card, as `grid_aspect` has Organize lay them out.
+    let spacing = craft::ui::tile_grid::ArrangeSpacing::new(tokens.space.gap.section, tokens.space.gap.inline, 0.0);
+    // Every page is fitted into one portrait card, as `grid_aspect` has Organize lay them out. The
+    // pages of a viewed file are the whole file, with no sections, so no group names any of them.
     let aspects = vec![0.85; count];
-    let arrangement = craft::tile_grid::arrange(&aspects, &[], grid.width(), craft::tile_grid::Tiling::cards(side, 0.85), spacing, around);
+    let groups: [craft::ui::tile_grid::TileGroup<usize>; 0] = [];
+    let arrangement = craft::ui::tile_grid::arrange(&aspects, &groups, grid.width(), craft::ui::tile_grid::Tiling::cards(side, 0.85), spacing, around);
     arrangement
         .tiles
         .iter()
