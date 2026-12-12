@@ -1,4 +1,4 @@
-use super::{Color32, DocView, Edit, Pos2, Rect, ViewAction, pos2};
+use super::{DocView, Edit, Pos2, Rect, ViewAction, pos2};
 use craft::behavior::{GesturePhase, IconId, MiddleButton, Selection};
 use craft::keymap::CommandRef;
 use craft::pages::ui::thumbnails::{ORGANIZE_ZOOM, PageThumbnails, ThumbnailArrangement, ThumbnailEvent};
@@ -6,7 +6,7 @@ use craft::theme::Variant;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, ListDrag, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, DropMark, DropOperation, DropTarget, DropZone, ListDrag, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::drag;
@@ -183,15 +183,56 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
     }
 }
 
-/// The grid for another tab's file: its pages, read here, plus the button that moves this file's
-/// picked pages into it.
+/// This grid as the place a page drag from another file lands, and where in it: the page the release
+/// joins the file before, and the bar that says so.
 ///
-/// The grid stays read-only because the tile grid cannot carry a page drag from one grid to
-/// another: it takes an `OsFiles` drop and its own reorder, and a page drag reports keys and a gap
-/// with nothing naming the file it came from (`ReorderMove`), so the cursor is the forbidden one
-/// and the release does nothing. Acrobat's drag from page to page is therefore the button below,
-/// which says in words what the drag cannot carry and runs the same edit the drag would.
-fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
+/// The grid has to say it itself. It takes an `OsFiles` drop and its own reorder, and a page drag
+/// reports keys and a gap with nothing naming the file it came from, so no target the grid declared
+/// matched the payload: craft found nothing under the pointer that would take it, which is the
+/// forbidden cursor the app showed, and the release did nothing at all. This target is what makes
+/// the cursor one that takes the pages — and its mark, the bar over the grid where they will land.
+struct TakesPageDrag {
+    /// The grid the drag started in: its own pages are that grid's reorder, not a drop here.
+    from: egui::Id,
+    /// The cards [`page_cards`] lays out for this file, in the grid's coordinates.
+    cards: Vec<Rect>,
+    /// The grid's rect on screen, which the cards are read against.
+    rect: Rect,
+    /// The file's tab over the grid: a release there takes the pages at the end of the file, so the
+    /// tab answers too, and the cursor over it is the same one that takes them.
+    tab: Option<Rect>,
+}
+
+impl DropTarget<ListDrag<usize>> for TakesPageDrag {
+    type Drop = (usize, DropMark);
+
+    fn accept(&self, drag: &ListDrag<usize>, at: Pos2, _: DropOperation) -> Option<(usize, DropMark)> {
+        if drag.list == self.from || drag.keys.is_empty() {
+            return None;
+        }
+        // Over the file's tab the pages join the file's end, and the tab itself marks it.
+        if let Some(tab) = self.tab.filter(|tab| tab.contains(at)) {
+            return Some((usize::MAX, DropMark::Into(tab)));
+        }
+        if !self.rect.contains(at) {
+            return None;
+        }
+        let place = place_of(&self.cards, at - self.rect.min.to_vec2());
+        let (from, to) = bar_of(&self.cards, place)?;
+        Some((place, DropMark::line(from, to)))
+    }
+
+    fn mark(&self, drop: &(usize, DropMark)) -> DropMark {
+        drop.1
+    }
+}
+
+/// The grid for another tab's file: its pages, read here, and the place a page dragged out of the
+/// first tab's grid lands — [`TakesPageDrag`] is what takes it, where the bar says.
+///
+/// The button below the grid does the same move in words, for the pages picked in the first tab, so
+/// the move is reachable without a drag as well as by one.
+fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, tab: Option<Rect>, cx: &mut GridCx<'_>) {
     let count = doc.info.pages.len();
     // The tab shows the file whole: a page that left it was deleted from it, so the document is
     // the only record of which pages there are.
@@ -217,7 +258,7 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut 
         });
         return;
     }
-    Text::new(tl!("Or double-click a page here to take it into this file.")).show(cx.ui);
+    Text::new(tl!("Or drag a page out of the first tab's grid and let it go here, where it should go.")).show(cx.ui);
     let mut picked_here = Selection::new(Vec::new(), None, None);
     let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked_here, 0, DataColor::new(egui::Color32::WHITE))
         .id(organize_grid_id(view).with(doc.id))
@@ -228,27 +269,30 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut 
         .middle_button(MiddleButton::Pan)
         .show(cx.ui);
     view.middle_scrolling = out.auto_scrolling;
-    // The pages held over this grid go where the pointer is, so the bar between the thumbnails says
-    // where: it shows from the moment the tab brings this file forward to the release.
-    if cx.ui.ctx().input(|i| i.pointer.any_down())
-        && dragged_pages(cx.ui.ctx(), organize_grid_id(view)).is_some_and(|drag| drag.from != doc.id)
-    {
-        show_add_bar(cx.ui, out.response.rect, count, *cx.zoom);
-    }
+    // This grid takes a page drag held from another file: the target says so, so the cursor stops
+    // refusing it and the bar marks where the pages land. It registers on every pass such a drag is
+    // held, and the drop it returns is the release. The cards are laid out only for a drag, so a
+    // grid nobody drags to costs nothing.
+    let grid_id = organize_grid_id(view).with(doc.id);
+    let dropped = match dragged_pages(cx.ui.ctx(), organize_grid_id(view)).filter(|drag| drag.from != doc.id) {
+        Some(_) => {
+            // The zone holds the grid and the file's tab over it, since a release on either takes
+            // the pages and the zone is where craft reads the pointer before asking the target.
+            let zone = DropZone::new(cx.ui.layer_id(), tab.map_or(out.response.rect, |tab| out.response.rect.union(tab)));
+            let cards = page_cards(cx.ui, out.response.rect, count, *cx.zoom);
+            let target = TakesPageDrag { from: grid_id, cards, rect: out.response.rect, tab };
+            drag::zone_target(cx.ui, grid_id.with("pages"), zone, &target)
+        }
+        None => None,
+    };
 
-    // A page drag held from this view's document and released over this grid: its pages land where
-    // the pointer is, which is Acrobat's drag from one file's page to the other's — the tab came
-    // forward under the held pointer, and the release is read on the grid it then showed. The tab
-    // strip is drawn before this grid, so a release over a tab has already taken the pages and
-    // cleared the drag here: this answers only for a release the strip left it.
-    let pointer = cx.ui.ctx().input(|i| (i.pointer.latest_pos(), i.pointer.any_released()));
-    if let (Some(pos), true) = pointer
-        && out.response.rect.contains(pos)
+    // The release: Acrobat's drag from one file's page to the other's, with the pages landing at the
+    // place the bar marked. The tab strip is drawn before this grid, so a release over a tab has
+    // already taken the pages and cleared the drag here: this answers only for a release it left.
+    if let Some((at, _)) = dropped
         && let Some(drag) = dragged_pages(cx.ui.ctx(), organize_grid_id(view))
-        && drag.from != doc.id
     {
-        let tile = add_place(cx.ui, out.response.rect, count, *cx.zoom, pos);
-        drop_pages_on_tab(view, drag, view.organize_files.active(), tile);
+        drop_pages_on_tab(view, drag, view.organize_files.active(), at);
         clear_drag(cx.ui.ctx());
         return;
     }
@@ -296,6 +340,9 @@ fn organize_tabs(
     session: &pdfcraft_engine::Session,
     own_name: &str,
     grid_list: Option<egui::Id>,
+    // The shown tab's rect, for the grid to take a release over it: the tab hands the pages to the
+    // file's end, and the cursor over it must be the one that takes them.
+    shown_tab: &mut Option<Rect>,
 ) -> Option<TabPick> {
     // The strip follows the session's documents, this view's first; it is synced here so a file
     // opened or closed as a tab joins or leaves it without the Organize code watching for it.
@@ -318,6 +365,9 @@ fn organize_tabs(
             // and the × is a target of its own.
             let label = Button::new(name.clone()).variant(if at == active { Variant::PRIMARY } else { Variant::GHOST });
             let shown = label.show(ui);
+            if at == active {
+                *shown_tab = Some(shown.response.rect);
+            }
             if shown.clicked() {
                 picked = Some(TabPick::Show(at));
             }
@@ -445,55 +495,29 @@ fn page_cards(ui: &egui::Ui, grid: Rect, count: usize, zoom: f64) -> Vec<Rect> {
         .collect()
 }
 
-/// Where pages released at `pos` join the `count` pages of the grid `ui` shows, at `zoom`: before the
-/// page the pointer is on when it is on that page's first half, after it on the second, and past the
-/// last page after the end of the file. Acrobat's bar between the thumbnails is this place.
-fn add_place(ui: &egui::Ui, grid: Rect, count: usize, zoom: f64, pos: Pos2) -> usize {
-    let cards = page_cards(ui, grid, count, zoom);
-    // The pointer in the arrangement's own coordinates: the arrangement is drawn from the top of the
-    // grid's view. The file came forward under the held pointer with its grid at its start, which is
-    // what makes the top of the view the arrangement's first row.
-    let at = pos - grid.min.to_vec2();
+/// Where the pages go among `cards`, the pointer being at `at` in the grid's coordinates: before the
+/// page it is on when it is on that page's first half, after it on the second, and past the last
+/// page after the end of the file.
+fn place_of(cards: &[Rect], at: Pos2) -> usize {
     if let Some(page) = cards.iter().position(|card| card.contains(at)) {
         // The half of the card the pointer is on, as the grid marks the gap for its own drops.
         return page + usize::from(at.x > cards[page].center().x);
     }
     // Beside the cards and below them: the first card of the pointer's row that starts past it, and
     // after every row the end of the file.
-    cards.iter().position(|card| card.top() <= at.y && at.y <= card.bottom() && card.left() > at.x).unwrap_or(count)
+    cards.iter().position(|card| card.top() <= at.y && at.y <= card.bottom() && card.left() > at.x).unwrap_or(cards.len())
 }
 
-/// Draws the bar between the thumbnails that says where the pages held in a drag will land: the blue
-/// insertion line Acrobat shows over the file the tab brought forward, at the place [`add_place`]
-/// reads, drawn while the button is still down.
-fn show_add_bar(ui: &mut egui::Ui, grid: Rect, count: usize, zoom: f64) {
-    let Some(pos) = ui.ctx().input(|i| i.pointer.latest_pos()).filter(|pos| grid.contains(*pos)) else { return };
-    let cards = page_cards(ui, grid, count, zoom);
-    let Some(first) = cards.first() else { return };
-    // On the near edge of the page the pages go before, and after the last page on the far edge of
-    // the last card of that page's row.
-    let place = add_place(ui, grid, count, zoom, pos);
-    let edge = match cards.get(place) {
-        Some(card) => card.left(),
-        None => {
-            // The end of the row the last page is on, which is where the next page would start.
-            let last = cards.last().expect("cards is not empty");
-            cards.iter().rev().find(|card| card.center().y == last.center().y).map_or(last.right(), |card| card.right())
-        }
-    };
-    // The card of that place says how high the bar stands: the card of the page it goes before, or
-    // of the last page when it goes after every page.
-    let card = cards.get(place).or(cards.last()).copied().unwrap_or(*first);
-    let tokens = &craft::ui::runtime::env::Env::of(ui).tokens;
-    let [r, g, b, a] = tokens.color.accent.solid.0;
-    let color = Color32::from_rgba_unmultiplied(r, g, b, a);
-    let painter = ui.painter();
-    // A line down the card's height and a dot in its middle, as the grid marks its own insert gaps,
-    // narrowed by the gap between rows so it stops at the neighbouring rows.
-    let gap = tokens.space.gap.section * 0.5;
-    let line = Rect::from_min_max(pos2(edge - 1.0, card.top() + gap), pos2(edge + 1.0, card.bottom() - gap));
-    painter.rect_filled(line, egui::CornerRadius::ZERO, color);
-    painter.circle_filled(pos2(edge, card.center().y), tokens.size.icon.lg * 0.5, color);
+/// The bar a drop at `place` draws: the line between the cards the pages land between, down the
+/// height of the card it borders and clear of the rows above and below. `None` for a grid with no
+/// card to stand beside.
+fn bar_of(cards: &[Rect], place: usize) -> Option<(Pos2, Pos2)> {
+    let band = cards.get(place).or(cards.last())?;
+    // On the near edge of the page the pages go before; after the last page, on the far edge of its
+    // card, which is where the next page would start.
+    let x = cards.get(place).map_or(band.right(), |card| card.left());
+    let clear = band.height() * 0.04;
+    Some((pos2(x, band.top() + clear), pos2(x, band.bottom() - clear)))
 }
 
 /// Bring tab `at` to the front. The bar's actions and the page commands stay this document's, so
@@ -507,7 +531,7 @@ fn resolve_tab(view: &mut DocView, at: usize) {
 /// at its end when `at` is [`usize::MAX`]. A release on the tab itself is read there, without the
 /// file's grid on screen to say where among its pages the pointer is, so it takes them at the end;
 /// holding the page over the tab instead brings that file forward, and the release then lands in its
-/// grid at the place the bar marks (`add_place`). That two-step is Acrobat's drag from one file's
+/// grid at the place the bar marks (`place_of`). That two-step is Acrobat's drag from one file's
 /// page to the other's.
 fn drop_pages_on_tab(view: &mut DocView, drag: OwnedPageDrag, tab: usize, at: usize) {
     let Some(to) = view.organize_files.files().get(tab).map(|f| f.doc) else { return };
@@ -583,7 +607,8 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     // pass, so the strip, drawn first, still finds the drag on the pass the pointer comes up.
     let grid_list = drag::active::<ListDrag<usize>>(cx.ui.ctx()).map(|drag| drag.list);
     let dragged = grid_list.and_then(|list| dragged_pages(cx.ui.ctx(), list));
-    if let Some(picked) = organize_tabs(cx.ui, view, cx.session, &own_name, grid_list) {
+    let mut shown_tab = None;
+    if let Some(picked) = organize_tabs(cx.ui, view, cx.session, &own_name, grid_list, &mut shown_tab) {
         match picked {
             TabPick::Show(at) => {
                 resolve_tab(view, at);
@@ -623,7 +648,7 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         && let Some(other) = view.organize_files.shown()
         && let Some(d) = cx.session.get(other)
     {
-        other_tab_grid(view, d, cx);
+        other_tab_grid(view, d, shown_tab, cx);
         return;
     }
 

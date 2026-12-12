@@ -45,7 +45,7 @@ const PREVIEW_SIDE: f32 = 260.0;
 /// The room the header and footer dialog opens in. Its sample stands beside its rows, as
 /// production's does, at the size the page prints at, so the window is a document's shape: tall
 /// enough for the rows, wide enough for the page next to them. The user may stretch it.
-const PREVIEW_DIALOG: egui::Vec2 = vec2(1020.0, 820.0);
+const PREVIEW_DIALOG: egui::Vec2 = vec2(1180.0, 880.0);
 
 /// The least the header and footer dialog may be made: a page this small is still a page.
 const PREVIEW_LEAST: egui::Vec2 = vec2(760.0, 620.0);

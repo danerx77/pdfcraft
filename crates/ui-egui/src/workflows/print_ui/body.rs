@@ -661,7 +661,9 @@ pub(super) fn own_rules_section(d: &PrintDraft, sizes: &[(f64, f64)]) -> PrintSe
             }
         }
     }
-    PrintSection::new(lbl(tl!("Pages printed differently")), params)
+    // No range prints differently in a job that has none: the rows fold, and the section opens by
+    // itself as soon as a range is added, which is what its button does.
+    PrintSection::new(lbl(tl!("Pages printed differently")), params).folded(!d.rules.is_empty())
 }
 
 fn sizing_section(d: &PrintDraft) -> PrintSection {
