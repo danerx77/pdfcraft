@@ -489,7 +489,7 @@ const DRAG_KEY: &str = "organize-page-drag";
 
 /// Publish the pages `drag` carries as the drag in progress, which the tab strip reads.
 pub(crate) fn hold_drag(ctx: &egui::Context, drag: OwnedPageDrag) {
-    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new(DRAG_KEY), drag));
+    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique(DRAG_KEY), drag));
 }
 
 /// The pages the drag in progress carries, if any.
@@ -500,7 +500,7 @@ pub(crate) fn hold_drag(ctx: &egui::Context, drag: OwnedPageDrag) {
 /// those rows are pages of: the grid publishes it while the drag runs.
 pub(crate) fn dragged_pages(ctx: &egui::Context, list: egui::Id) -> Option<OwnedPageDrag> {
     let rows = drag::active::<ListDrag<usize>>(ctx).filter(|rows| rows.list == list)?;
-    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::new(DRAG_KEY)))
+    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY)))
         .filter(|held| held.pages == rows.keys)
 }
 
@@ -509,7 +509,7 @@ pub(crate) fn dragged_pages(ctx: &egui::Context, list: egui::Id) -> Option<Owned
 /// list's id, so a strip drawn before the grid that starts the drag still finds it.
 pub(crate) fn held_page_drag(ctx: &egui::Context) -> Option<OwnedPageDrag> {
     let rows = drag::active::<ListDrag<usize>>(ctx)?;
-    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::new(DRAG_KEY))).filter(|held| held.pages == rows.keys)
+    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY))).filter(|held| held.pages == rows.keys)
 }
 
 /// A page drag let go over another file's tab once that file had come forward: the pages and the
@@ -532,12 +532,12 @@ const PENDING_KEY: &str = "organize-page-drop-tab";
 
 /// Keep `drag` as the move onto `to`'s file, made when the button comes up.
 fn hold_pending_drop(ctx: &egui::Context, to: pdfcraft_engine::DocId, drag: OwnedPageDrag) {
-    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new(PENDING_KEY), PendingTabDrop { to, drag }));
+    ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique(PENDING_KEY), PendingTabDrop { to, drag }));
 }
 
 /// The move held for a tab, if one is.
 fn pending_drop(ctx: &egui::Context) -> Option<PendingTabDrop> {
-    ctx.memory(|m| m.data.get_temp::<PendingTabDrop>(egui::Id::new(PENDING_KEY)))
+    ctx.memory(|m| m.data.get_temp::<PendingTabDrop>(egui::Id::unique(PENDING_KEY)))
 }
 
 /// The move held for the file `to`'s tab, if one is.
@@ -547,7 +547,7 @@ fn pending_drop_for(ctx: &egui::Context, to: pdfcraft_engine::DocId) -> Option<P
 
 /// Forget the move held for a tab: the drag was let go elsewhere, or another drag replaced it.
 fn clear_pending_drop(ctx: &egui::Context) {
-    ctx.memory_mut(|m| m.data.remove::<PendingTabDrop>(egui::Id::new(PENDING_KEY)));
+    ctx.memory_mut(|m| m.data.remove::<PendingTabDrop>(egui::Id::unique(PENDING_KEY)));
 }
 
 /// How long a dragged page rests on a tab before that file comes forward, in seconds. Acrobat's dwell
@@ -560,18 +560,18 @@ const HOVER_KEY: &str = "organize-drag-hover-tab";
 /// as the one rested on since now.
 fn spring_loaded(ctx: &egui::Context, at: usize) -> bool {
     let now = ctx.input(|i| i.time);
-    let since = ctx.memory(|m| m.data.get_temp::<(usize, f64)>(egui::Id::new(HOVER_KEY)));
+    let since = ctx.memory(|m| m.data.get_temp::<(usize, f64)>(egui::Id::unique(HOVER_KEY)));
     let since = match since {
         Some((rested, since)) if rested == at => since,
         _ => {
-            ctx.memory_mut(|m| m.data.insert_temp(egui::Id::new(HOVER_KEY), (at, now)));
+            ctx.memory_mut(|m| m.data.insert_temp(egui::Id::unique(HOVER_KEY), (at, now)));
             return false;
         }
     };
     if now - since >= SPRING_LOAD {
         // The file comes forward once per rest, not on every pass of it: the next pass would ask
         // again, and the strip would keep re-activating the tab the pointer rests on.
-        ctx.memory_mut(|m| m.data.remove::<(usize, f64)>(egui::Id::new(HOVER_KEY)));
+        ctx.memory_mut(|m| m.data.remove::<(usize, f64)>(egui::Id::unique(HOVER_KEY)));
         return true;
     }
     false
@@ -579,8 +579,8 @@ fn spring_loaded(ctx: &egui::Context, at: usize) -> bool {
 
 /// Forget the drag: its pages landed, or the button came up away from a tab.
 pub(crate) fn clear_drag(ctx: &egui::Context) {
-    ctx.memory_mut(|m| m.data.remove::<OwnedPageDrag>(egui::Id::new(DRAG_KEY)));
-    ctx.memory_mut(|m| m.data.remove::<(usize, f64)>(egui::Id::new(HOVER_KEY)));
+    ctx.memory_mut(|m| m.data.remove::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY)));
+    ctx.memory_mut(|m| m.data.remove::<(usize, f64)>(egui::Id::unique(HOVER_KEY)));
 }
 
 /// The cards the Organize grid of `count` pages lays out in the `grid` rect at `zoom`, in the grid's

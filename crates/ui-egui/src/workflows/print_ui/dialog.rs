@@ -767,7 +767,7 @@ fn print_settings_window(ui: &mut egui::Ui, pages: &DocPages<'_>, settings: &mut
         .show(ui, |ui, _| {
             Text::new(tl!("Pick the pages this job prints. Paper, two-sided and the rest are set in the Print window.")).show(ui);
             let grid = PageThumbnails::new(tl!("Pages"), pages, &mut settings.picked, settings.current, DataColor::new(egui::Color32::WHITE))
-                .id(egui::Id::new("print-settings-pages"))
+                .id(egui::Id::unique("print-settings-pages"))
                 // The grid shows this document as it is; it changes nothing in it.
                 .editable(false)
                 .size(zoom);

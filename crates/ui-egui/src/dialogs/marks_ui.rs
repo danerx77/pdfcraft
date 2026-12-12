@@ -1707,7 +1707,7 @@ impl PdfCraftApp {
         let sheet = self.marks_sheet.clone();
         // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
         // PLAN: assumed `self.dialogs: DialogHost`, `self.host`/`self.wake` (pdf-hub-w1 note 11)
-        let mut dialog = HostedParamDialog::new(ctx, dialog_key(kind), fields, move |fields: &mut DialogFields| {
+        let dialog = HostedParamDialog::new(ctx, dialog_key(kind), fields, move |fields: &mut DialogFields| {
             let mut draft = base.clone();
             read_fields(&mut draft, fields, kind, &units);
             // The page row draws the page the pass before left, and its pager's step waits in egui's memory for
@@ -1760,7 +1760,7 @@ impl PdfCraftApp {
                                 if let Some(step) = pager.clone().show_in(ui, true) {
                                     // Held as an `Option`: egui's `remove_temp` asks the slot's type for its default,
                                     // and a step has none. The `Option` has one, and still says which way it steps.
-                                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PREVIEW_STEP), Some(step)));
+                                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PREVIEW_STEP), Some(step)));
                                 }
                             });
                         }
@@ -1855,7 +1855,7 @@ impl PdfCraftApp {
         };
         // A step of the page row's pager: the row draws its own pager, so the dialog's request channel never sees
         // it; the row leaves the step in egui's memory for the pass that draws it.
-        let step = step.or_else(|| ctx.data_mut(|data| data.remove_temp::<Option<PagerStep>>(egui::Id::new(PREVIEW_STEP))).flatten());
+        let step = step.or_else(|| ctx.data_mut(|data| data.remove_temp::<Option<PagerStep>>(egui::Id::unique(PREVIEW_STEP))).flatten());
         if let Some(request) = colour {
             let key = request.key.clone();
             self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
