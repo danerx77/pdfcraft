@@ -736,8 +736,9 @@ impl PdfCraftApp {
                 self.print_draft.which = Which::Selected;
                 self.print_repaint = true;
             }
-            // Cancel, Escape and the title's close: the job keeps the pages it had.
-            Some(DialogResult::Cancel) => {}
+            // Cancel, Escape and the title's close: the job keeps the pages it had. `DialogResult` is
+            // non-exhaustive, so any other answer is read the same way: the window went without a pick.
+            Some(_) => {}
         }
     }
 }

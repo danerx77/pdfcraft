@@ -224,3 +224,80 @@ fn replacing_a_document_cancels_an_organize_drag_before_pointer_release() {
     assert_eq!(page_texts(h.state()), expected, "releasing the old drag must not reorder replacement pages");
     assert_saved_order(&h, &expected);
 }
+
+/// Organize with a second file open in its strip: this one's pages first, and the other file's tab
+/// next to them, where a drag of this file's pages can be let go.
+fn organize_two_files() -> (Harness<'static, PdfCraftApp>, egui::Rect) {
+    let own = document("Page");
+    let other = document("Other");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "pages.pdf", None, own.as_ref().clone()).unwrap();
+        app.open_bytes(&egui::Context::default(), "other.pdf", None, other.as_ref().clone()).unwrap();
+        // Organize on the first document, with the other one open beside it as its strip's second tab.
+        app.active = Some(0);
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app
+    });
+    h.run_steps(6);
+    // The document tab in the window's strip is named the same, and it stands at the top: the
+    // Organize tab is the one further down, in the page area.
+    let mut tabs: Vec<egui::Rect> = h.get_all_by_label("other.pdf").map(|node| node.rect()).collect();
+    tabs.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let tab = tabs.pop().expect("the other file's tab");
+
+    (h, tab)
+}
+
+#[test]
+fn a_page_dropped_on_another_file_tab_joins_that_file_and_leaves_this_one() {
+    let (mut h, tab) = organize_two_files();
+    let before = page_texts(h.state()).len();
+    let from = h.get_by_label("Page 1").rect().center();
+    let to = tab.center();
+    let modifiers = copy_modifier(&h, false);
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    for step in 1..=5 {
+        h.hover_at(from + (to - from) * (step as f32 / 5.0));
+        h.run_steps(1);
+    }
+    // The tab takes the pages: the cursor over it is one that takes them, not the forbidden one.
+    assert!(
+        h.output().platform_output.cursor_icon != egui::CursorIcon::NotAllowed,
+        "a page held over another file's tab must not show the forbidden cursor"
+    );
+    release(&mut h, to, modifiers);
+    let pages = page_texts(h.state());
+    assert_eq!(pages.len(), before - 1, "the page left this file: {pages:?}");
+    assert!(!pages.contains(&"Page 1".to_string()), "the dragged page is gone from this file: {pages:?}");
+    // The other file has it now, at its end.
+    let app = h.state();
+    let other = app.session.docs().iter().find(|d| d.name == "other.pdf").map(|d| d.id).unwrap();
+    let bytes = app.session.save_bytes(other).unwrap();
+    let mut reopened = crate::control::new_app();
+    reopened.open_bytes(&egui::Context::default(), "other.pdf", None, bytes.as_ref().clone()).unwrap();
+    assert!(page_texts(&reopened).contains(&"Page 1".to_string()), "the other file took the page at its end");
+}
+
+#[test]
+fn organize_does_not_latch_a_middle_button_auto_scroll() {
+    let (mut h, _) = organize_two_files();
+    let at = h.get_by_label("Page 2").rect().center();
+    let modifiers = Modifiers::NONE;
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Middle, pressed: true, modifiers });
+    h.run_steps(1);
+    h.hover_at(at + egui::vec2(40.0, 60.0));
+    h.run_steps(2);
+    // No ring left standing where the press was, and nothing scrolling on its own.
+    assert!(!h.state().views[0].auto_scrolling(), "Organize's grid is dragged by the middle button, not auto-scrolled");
+    h.event(egui::Event::PointerButton { pos: at + egui::vec2(40.0, 60.0), button: PointerButton::Middle, pressed: false, modifiers });
+    h.run_steps(2);
+}
