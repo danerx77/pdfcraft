@@ -797,6 +797,10 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// The Print window's More Settings: the pages picked on its grid, while the window is open.
+    pub(crate) print_settings: Option<crate::workflows::print_ui::PrintSettings>,
+    /// The More Settings grid's zoom, as Organize keeps its own.
+    pub(crate) print_grid_zoom: f32,
     /// A Print dialog change the draft alone made (a page marked black and white, a typed range
     /// read): the next pass asks the dialog to draw again.
     pub(crate) print_repaint: bool,

@@ -44,6 +44,8 @@ fn windows(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     crate::redact_ui::dialogs::show_search(app, ui);
     crate::redact_ui::dialogs::show_hidden(app, ui);
     crate::sign_ui::dialog::show(app, ui);
+    // Print's More Settings: the document's pages on a grid, over the Print window it belongs to.
+    app.show_print_settings(ui);
 
     crate::sign_ui::cert_viewer::show(app, ui);
 }

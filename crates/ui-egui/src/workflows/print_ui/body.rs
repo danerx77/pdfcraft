@@ -377,6 +377,18 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
             radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
             // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
             Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
+            // The pages picked on a grid of them, as Organize shows the document: Acrobat's way of choosing pages by
+            // sight rather than by their numbers.
+            button_row(
+                "more_settings",
+                Label::default(),
+                vec![(
+                    "print.more_settings".to_owned(),
+                    lbl(tl!("More Settings…")),
+                    true,
+                    Some(lbl(tl!("Pick the pages this job prints on a grid of them, as Organize shows the document"))),
+                )],
+            ),
             choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
             check("reverse", lbl(tl!("Reverse pages")), d.reverse),
         ],

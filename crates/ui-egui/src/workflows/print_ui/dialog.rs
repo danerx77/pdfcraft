@@ -1,8 +1,16 @@
 //! Opening the Print dialog and running it each pass: the draft is the model, `HostedPrint` is the dialog over it.
 
+use std::cell::Cell;
+
 #[cfg(target_arch = "wasm32")]
 use craft::host::WriteIntent;
+use craft::pages::ui::{PageThumbnails, ThumbnailEvent};
 use craft::print::ui::{Destination, DriverControls, Duplex as UiDuplex, HostedPrint, PrintLayout, Settings, State};
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::dialog::{Dialog, DialogResult};
+use craft::ui::display::Text;
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::DataColor;
 use craft_ui::patterns::form_dialogs::PagerStep;
 use craft_ui::primitives::{ThumbnailOptions, Thumbnails};
 use craft_ui::runtime::env::Label;
@@ -371,6 +379,7 @@ impl PdfCraftApp {
         // Use, Export… and Import… need the whole app (the notice, the file pickers), so they run
         // before the draft is borrowed.
         match action {
+            "print.more_settings" => return self.open_print_settings(),
             "preset.use" => return self.use_preset(),
             "preset.export" => return self.export_preset(),
             "preset.import" => return self.import_preset(),
@@ -644,3 +653,129 @@ impl PdfCraftApp {
 
 /// A page's width and height in points.
 type PageSize = (f64, f64);
+
+/// The room More Settings opens with, and the least it may be stretched to: the grid's cards need the width for a
+/// few columns, and the height for the pages to show under the window's note.
+const PRINT_SETTINGS_ROOM: egui::Vec2 = egui::vec2(720.0, 860.0);
+const PRINT_SETTINGS_LEAST: egui::Vec2 = egui::vec2(520.0, 520.0);
+
+/// The More Settings grid's zoom when nothing else was set: one, the page as big as the grid's card.
+pub(crate) const DEFAULT_PRINT_GRID_ZOOM: f32 = 1.0;
+
+/// What the Print dialog's More Settings window holds between passes: the pages picked there, and the page its grid
+/// shows as current.
+pub(crate) struct PrintSettings {
+    /// The pages the window's grid has picked (0-based); OK makes them the pages the job prints.
+    picked: craft::behavior::Selection<usize>,
+    /// The document whose pages the grid shows.
+    doc: pdfcraft_engine::DocId,
+    /// The page the grid calls current.
+    current: usize,
+}
+
+impl PrintSettings {
+    fn new(doc: pdfcraft_engine::DocId, current: usize, picked: Vec<usize>) -> Self {
+        PrintSettings { picked: craft::behavior::Selection::new(picked, None, None), doc, current }
+    }
+
+    /// The pages picked in the grid, each once and in page order: the pages the job prints once OK is pressed.
+    fn picked_out(&self) -> Vec<usize> {
+        let mut pages = self.picked.items.clone();
+        pages.sort_unstable();
+        pages.dedup();
+        pages
+    }
+}
+
+impl PdfCraftApp {
+    /// Opens the Print window's More Settings: the document's pages on a grid, as Organize shows them, where the pages
+    /// this job prints are picked. The window opens on the job as it stands.
+    pub(super) fn open_print_settings(&mut self) {
+        let Some((index, id)) = self.active_ids() else { return };
+        let Some((_, labels)) = self.page_geometry(id) else { return };
+        let count = labels.len();
+        let current = self.views.get(index).map_or(0, |v| v.current()).min(count.saturating_sub(1));
+        // The window opens on the pages the job prints now; a range that does not read as pages leaves it on the
+        // whole document, which the grid's picks then narrow.
+        let d = &self.print_draft;
+        let picked = match d.which {
+            Which::All => (0..count).collect(),
+            Which::Current => vec![current],
+            Which::Selected => d.selected.clone(),
+            Which::Area => d.area.map(|(page, _)| page).into_iter().collect(),
+            Which::Range => {
+                print::select_pages(count, Some(d.range.as_str()), &labels, print::Subset::All, false).unwrap_or_else(|_| (0..count).collect())
+            }
+        };
+        self.print_settings = Some(PrintSettings::new(id, current, picked));
+    }
+
+    /// Shows the More Settings window for this pass and takes its answer: OK makes the picked pages the pages the job
+    /// prints and closes the window; Cancel and the close action drop it, leaving the job as it was.
+    pub(crate) fn show_print_settings(&mut self, ui: &mut egui::Ui) {
+        let Some(mut settings) = self.print_settings.take() else { return };
+        // The window belongs to the Print window, over which it shows: with that one gone, so is this.
+        if self.dialogs.get::<HostedPrint>().is_none() {
+            return;
+        }
+        let Some(count) = self.session.get(settings.doc).map(|d| d.info.pages.len()) else { return };
+        settings.current = settings.current.min(count.saturating_sub(1));
+        // The grid lists the document's pages as the app's own view of it has them, its edits included.
+        let Some(view) = self.views.iter().find(|v| v.id == settings.doc) else { return };
+        let pages = DocPages::new(&self.session, settings.doc).revisions(&view.revisions);
+        let mut zoom = f64::from(self.print_grid_zoom);
+        let answer = print_settings_window(ui, &pages, &mut settings, &mut zoom);
+        // The grid's zoom is the session's, so the next opening shows the pages as this one was left.
+        self.print_grid_zoom = zoom as f32;
+        match answer {
+            // Still open: the window keeps what it shows for the next pass.
+            None => self.print_settings = Some(settings),
+            // OK (or Enter): the window's picks are the job's pages, and the Print window shows them.
+            Some(DialogResult::Ok(())) => {
+                self.print_draft.selected = settings.picked_out();
+                self.print_draft.which = Which::Selected;
+                self.print_repaint = true;
+            }
+            // Cancel, Escape and the title's close: the job keeps the pages it had.
+            Some(DialogResult::Cancel) => {}
+        }
+    }
+}
+
+/// Draws the More Settings window over `pages`, keeping what it shows in `settings` and `zoom`: `None` while it stays
+/// open, and its answer once it closed.
+fn print_settings_window(ui: &mut egui::Ui, pages: &DocPages<'_>, settings: &mut PrintSettings, zoom: &mut f64) -> Option<DialogResult<()>> {
+    // A job prints pages: OK waits until the grid has at least one of them picked out. The picks are read after the
+    // body ran, so a click enables OK in the pass it is made.
+    let some_picked = Cell::new(!settings.picked.items.is_empty());
+    let mut open = true;
+    let shown = Dialog::new(tl!("More Settings"))
+        .opened(Bind::bound(&mut open))
+        // Room for the grid, as Organize has it: the pages wrap into a few columns, and the reader stretches it.
+        .resizable(true)
+        .overlay(|overlay| overlay.size(PRINT_SETTINGS_ROOM).min_size(PRINT_SETTINGS_LEAST))
+        .buttons([
+            FooterButton::new(tl!("OK"), DialogRole::Accept).enabled(some_picked.get()),
+            FooterButton::new(tl!("Cancel"), DialogRole::Cancel),
+        ])
+        .settle_buttons(|_, buttons| {
+            for ok in buttons.iter_mut().filter(|button| button.role() == DialogRole::Accept) {
+                ok.set_enabled(some_picked.get());
+            }
+        })
+        .show(ui, |ui, _| {
+            Text::new(tl!("Pick the pages this job prints. Paper, two-sided and the rest are set in the Print window.")).show(ui);
+            let grid = PageThumbnails::new(tl!("Pages"), pages, &mut settings.picked, settings.current, DataColor::new(egui::Color32::WHITE))
+                .id(egui::Id::new("print-settings-pages"))
+                // The grid shows this document as it is; it changes nothing in it.
+                .editable(false)
+                .size(zoom);
+            for event in grid.show(ui).events {
+                if let ThumbnailEvent::Go(page) = event {
+                    settings.current = page;
+                }
+            }
+            some_picked.set(!settings.picked.items.is_empty());
+        });
+    shown.output.result(|| ())
+}

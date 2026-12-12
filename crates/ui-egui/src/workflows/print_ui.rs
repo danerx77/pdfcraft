@@ -20,6 +20,7 @@ mod setups;
 mod sheet;
 
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PresetDraft, PrintDraft, RuleDraft, Which};
+pub(crate) use dialog::{DEFAULT_PRINT_GRID_ZOOM, PrintSettings};
 pub use setups::PrinterSetup;
 
 /// The saved print presets as the settings file keeps them (#8554 (e)); `None` when there are

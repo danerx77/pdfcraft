@@ -2133,3 +2133,42 @@ fn choose_paper_by_page_size_is_remembered() {
     third.settle();
     assert!(!third.state().print_draft.paper_by_page);
 }
+
+/// The Print window's More Settings: the document's pages on a grid, as Organize shows them. Cancel closes it and
+/// leaves the job as it was; the window itself is the app's, so the Print window stays open under it.
+#[test]
+fn more_settings_opens_and_closes_over_the_print_window() {
+    let mut h = harness_saving(None, 1);
+    h.open();
+    h.settle();
+    let before = h.state().print_draft.which;
+    h.action("print.more_settings");
+    h.run_steps(4);
+    assert!(h.query_by_label("More Settings").is_some(), "the window is over the Print window");
+    assert!(h.query_by_role_and_label(Role::ListBox, "Pages").is_some(), "its grid lists the document's pages");
+    // Its footer's Cancel, then the job is as it was and the Print window is still there.
+    h.get_by_role_and_label(Role::Dialog, "More Settings").get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("More Settings").is_none(), "Cancel drops the window");
+    assert_eq!(h.state().print_draft.which, before, "the job keeps its pages");
+    assert!(h.state().dialogs.get::<HostedPrint>().is_some(), "the Print window stays open");
+}
+
+/// More Settings' OK makes the grid's pages the ones the job prints: the job switches to those pages, and the Print
+/// window stays open on them.
+#[test]
+fn more_settings_ok_makes_the_grids_pages_the_jobs() {
+    use pdfcraft_ui_egui::PrintWhich;
+    let mut h = harness_saving(None, 1);
+    h.open();
+    h.settle();
+    h.action("print.more_settings");
+    h.run_steps(4);
+    // A fresh job prints every page, so the grid opens with all of them picked.
+    h.get_by_role_and_label(Role::Dialog, "More Settings").get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("More Settings").is_none(), "OK closes the window");
+    assert_eq!(h.state().print_draft.which, PrintWhich::Selected, "the job prints the picked pages");
+    assert!(!h.state().print_draft.selected.is_empty(), "the grid's pages are the job's");
+    assert!(h.state().dialogs.get::<HostedPrint>().is_some(), "the Print window stays open on them");
+}
