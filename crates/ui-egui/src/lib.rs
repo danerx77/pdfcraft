@@ -767,6 +767,10 @@ pub struct PdfCraftApp {
     pub(crate) marks_setting: Option<String>,
     /// The Update dialogs' preview page without the marks they replace.
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
+    /// The page the marks dialog draws under its fields, and the pager below it: the dialog's build closure is
+    /// made once, when the dialog opens, and runs inside the dialog's host, so the app's passes leave the page
+    /// there for it to read.
+    pub(crate) marks_sheet: std::sync::Arc<std::sync::Mutex<marks_ui::MarksSheet>>,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
     /// Export dialog settings.

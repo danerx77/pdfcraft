@@ -14,7 +14,7 @@ use craft::ui::contract::Show;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Props as _, ShowContainer as _, clicked};
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::patterns::form_dialogs::{
@@ -36,29 +36,55 @@ use crate::PdfCraftApp;
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
 
-/// The preview page's longer side, in points, for the dialogs whose sample sits under their rows as
-/// a thumbnail: A4's 842pt scaled to a pane the dialog shows without being taller than the screen.
-/// craft-ui clips such a pane to 45% of the window's width and 35% of its height, so a texture
-/// rendered larger than this would only be scaled back down.
-const PREVIEW_SIDE: f32 = 260.0;
+/// The preview page's longer side, in points: the page is drawn in the row under the dialog's fields, which is as
+/// wide as the dialog, so it is rendered at that width and stays sharp at the size it is drawn. Rendered larger
+/// would only be scaled back down.
+const PREVIEW_SHEET: f32 = 560.0;
 
-/// The room the header and footer dialog opens in. Its sample stands beside its rows, as
-/// production's does, at the size the page prints at, so the window is a document's shape: tall
-/// enough for the rows, wide enough for the page next to them. The user may stretch it.
-const PREVIEW_DIALOG: egui::Vec2 = vec2(1180.0, 880.0);
+/// The page the marks dialog's preview draws: its own size, the page as the thumbnails have it, and the marks
+/// over it. The dialog draws it in a preview row under its fields, as production's do, so the page is seen whole
+/// and at the size a page is, not as the small box the framework puts between fields.
+pub(crate) struct PageSheet {
+    /// The page's size in points.
+    pub(crate) size: (f64, f64),
+    /// The page's picture, or why there is none yet.
+    pub(crate) state: PreviewState,
+    /// The marks laid over the page.
+    pub(crate) marks: SharedOverlay,
+    /// A background colour's tint, which multiplies the page's own colours.
+    pub(crate) tint: Option<DataColor>,
+}
 
-/// The least the header and footer dialog may be made: a page this small is still a page.
-const PREVIEW_LEAST: egui::Vec2 = vec2(760.0, 620.0);
+/// What the marks dialog draws under its fields: the page as the app's last pass rendered it, the marks over it,
+/// a background's tint, and the pager below. The dialog's build closure runs inside the dialog's host and is made
+/// once, so the page travels through this shared value rather than through the closure's own copies.
+#[derive(Clone, Default)]
+pub(crate) struct MarksSheet {
+    /// The page's size in points, its picture, and the marks over it.
+    pub(crate) page: Option<((f64, f64), PreviewState, SharedOverlay)>,
+    /// A background colour's tint, which multiplies the page's own colours.
+    pub(crate) tint: Option<DataColor>,
+    /// The pager under the page.
+    pub(crate) pager: Option<PanePager>,
+}
 
-/// How many texture pixels one point of a page is worth for `kind`: the header and footer sample is
-/// the page at 1:1, so a header shows at the size it prints at and the pane's zoom row reads 100%
-/// where the page is whole — production's sample opens at that view. The other marks' samples sit
-/// under their rows as thumbnails of `PREVIEW_SIDE`, which is all the room they are given.
-fn render_scale(kind: MarkKind, page: (f32, f32), ppp: f32) -> f32 {
-    match kind {
-        MarkKind::HeaderFooter => ppp,
-        _ => PREVIEW_SIDE * ppp / page.0.max(page.1).max(1.0),
-    }
+/// The room the header and footer dialog opens in: a form the width of a form, tall enough for the page that
+/// stands under it. The user may stretch it, and the page takes what the rows leave.
+const MARKS_DIALOG: egui::Vec2 = vec2(720.0, 900.0);
+
+/// The room the watermark and background dialogs open in: their rows are shorter, and so is the page under them.
+const MARKS_DIALOG_SHORT: egui::Vec2 = vec2(660.0, 760.0);
+
+/// The least a marks dialog may be made: room for the rows and a page under them.
+const MARKS_LEAST: egui::Vec2 = vec2(560.0, 600.0);
+
+/// Where the page row's pager leaves its step for the pass that owns the dialog.
+const PREVIEW_STEP: &str = "marks.preview-step";
+
+/// How many texture pixels one point of a page is worth: the page is drawn `PREVIEW_SHEET` points wide in the row
+/// under the dialog's fields, so it is rendered at that width and stays sharp at the size it is drawn.
+fn render_scale(page: (f32, f32), ppp: f32) -> f32 {
+    PREVIEW_SHEET * ppp / page.0.max(page.1).max(1.0)
 }
 
 /// How many pages a job checks for a backdrop of their own, so a long document is checked in
@@ -1368,13 +1394,12 @@ impl MarksPreview {
                 }
             }
         }
-        // At the sample's size in pixels: the page at 1:1 for a header and footer, a thumbnail of
-        // `PREVIEW_SIDE` for the marks whose sample sits under the rows.
+        // At the page row's size in pixels: wide enough that the page under the rows is sharp.
         let ppp = ctx.pixels_per_point();
         let want = |over: bool, p: usize| {
             let size = doc.info.pages.get(p)?;
             let page = (f32::try_from(size.width).unwrap_or(f32::MAX), f32::try_from(size.height).unwrap_or(f32::MAX));
-            let scale = render_scale(self.kind, page, ppp);
+            let scale = render_scale(page, ppp);
             Some(((doc.id, doc.edit_generation(), removed, over, p, (scale * 1000.0) as u32), scale))
         };
         let (shown, _) = want(false, page)?;
@@ -1435,7 +1460,7 @@ impl MarksPreview {
     ) -> Option<egui::TextureId> {
         let size = doc.info.pages.get(page)?;
         let page_size = (f32::try_from(size.width).unwrap_or(f32::MAX), f32::try_from(size.height).unwrap_or(f32::MAX));
-        let scale = render_scale(self.kind, page_size, ctx.pixels_per_point());
+        let scale = render_scale(page_size, ctx.pixels_per_point());
         self.glass.texture(ctx, doc, replace.then_some(self.kind), replace_backdrops, page, scale)
     }
 
@@ -1473,7 +1498,7 @@ impl MarksPreview {
 /// The picture of `page` from the page thumbnails, with the pages next to it asked for ahead.
 fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page: usize, near: &[usize]) -> PreviewState {
     let ppp = ctx.pixels_per_point();
-    let request = ThumbRequest::for_cell(PREVIEW_SIDE, ppp);
+    let request = ThumbRequest::for_cell(PREVIEW_SHEET, ppp);
     // The store's own size cap covers the preview at this screen's density.
     let store = Thumbnails::<usize>::in_context(ctx, "marks-preview", ThumbnailOptions::new().max_side(request.side));
     for &p in near {
@@ -1489,15 +1514,14 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
     }
 }
 
-/// The picture of `page` at 1:1: a point of the page is a point of the screen, so the page shows as
-/// it prints and the pane's zoom row reads 100% where it is whole. The picture is asked at the page's
-/// own longer side times the display's density, so the render is as sharp at 100% as the screen is;
-/// the page's own size is what the pane is given, since a texture side is rounded up to a whole
-/// number of pixels and a sample a few points too large is no longer 1:1.
+/// The picture of `page` for the row under the dialog's fields: asked at the row's width, `PREVIEW_SHEET`
+/// points, so the page is sharp at the size it is drawn, and also at the page's own longer side, so a page
+/// smaller than the row is drawn at 1:1 and no sharper than it prints. The page's own size in points is what
+/// the row is given back, since a texture side is rounded up to a whole number of pixels.
 fn page_at_scale(ctx: &egui::Context, source: &impl PageSource, page: usize, near: &[usize]) -> PreviewState {
     let ppp = ctx.pixels_per_point();
     let size = source.page_size(page);
-    let longest = size.width.max(size.height).max(1.0) as f32;
+    let longest = (size.width.max(size.height).max(1.0) as f32).max(PREVIEW_SHEET);
     let request = ThumbRequest::for_cell(longest, ppp);
     let store = Thumbnails::<usize>::in_context(ctx, "marks-sample", ThumbnailOptions::new().max_side(request.side));
     // The page on either side too, so a page step does not wait for a render.
@@ -1668,17 +1692,30 @@ impl PdfCraftApp {
         self.marks_draft.update_choices(choices);
         self.marks_draft.opened(kind);
         self.marks_draft.preview = None;
+        // The page row shows the document's page from the dialog's first update.
+        if let Ok(mut sheet) = self.marks_sheet.lock() {
+            *sheet = MarksSheet::default();
+        }
         let units = MarginUnits::of(self.units);
         let geometry = Geometry { count, current, units };
         let fields = opening_fields(&self.marks_draft, kind, &units);
         let base = self.marks_draft.clone();
         let which = which_choices(&base);
         let heading = title(kind, replace);
+        // The page row draws the page the app's passes leave in `marks_sheet`: the dialog's build closure is made
+        // here, once, and runs inside the dialog's host, where the app is out of reach.
+        let sheet = self.marks_sheet.clone();
         // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
         // PLAN: assumed `self.dialogs: DialogHost`, `self.host`/`self.wake` (pdf-hub-w1 note 11)
         let mut dialog = HostedParamDialog::new(ctx, dialog_key(kind), fields, move |fields: &mut DialogFields| {
             let mut draft = base.clone();
             read_fields(&mut draft, fields, kind, &units);
+            // The page row draws the page the pass before left, and its pager's step waits in egui's memory for
+            // `marks_pass`; the dialog asks for no preview of the framework's, so that channel stays empty.
+            let shown = sheet.lock().map(|s| s.clone()).unwrap_or_default();
+            let tint = shown.tint;
+            let pager = shown.pager.clone();
+            let sheet_page = shown.page.map(|(size, state, marks)| PageSheet { size, state, marks, tint });
             let has_file = fields.text("file.path").is_some_and(|p| !p.is_empty());
             let notes = notes_of(kind, &draft, has_file, &geometry, &selection);
             let applies = notes.applies;
@@ -1686,7 +1723,6 @@ impl PdfCraftApp {
             let alone = draft.removed_alone(kind).is_some();
             let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), rows(kind, &geometry, which.as_deref()))
                 .values(craft::ui::contract::Bind::bound(fields))
-                .previews(true)
                 .ok_enabled(notes.ready)
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
                     vec![("insert.page".to_string(), tl!("Insert Page Number").into()), ("insert.date".to_string(), tl!("Insert Date").into())]
@@ -1694,6 +1730,7 @@ impl PdfCraftApp {
                     Vec::new()
                 })
                 .below(move |ui, _| {
+                    // The notes on what OK does, then the page itself: production ends its dialog with its sample.
                     let applies = if applies == 1 {
                         tl!("Applies to 1 page").to_string()
                     } else {
@@ -1708,26 +1745,39 @@ impl PdfCraftApp {
                     } else if replace {
                         Text::new(tl!("Replaces the existing one on those pages.")).show(ui);
                     }
+                    // The page, whole, with the marks on it: production's sample under its fields.
+                    if let Some(page) = &sheet_page {
+                        Divider::horizontal().show(ui);
+                        Text::new(tl!("Preview")).show(ui);
+                        let height = crate::dialogs::marks_picture::sheet_height(ui, page.size);
+                        crate::dialogs::marks_picture::page_sheet(ui, height, page);
+                        if let Some(pager) = &pager {
+                            // The pager's "Preview: page 1 of 3", centred under the page as production centres it:
+                            // the row draws the page, a preview of what OK does, not a list of pages to choose. Its
+                            // step goes to the pass that owns the dialog through egui's memory, that channel no
+                            // longer being the dialog's.
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                if let Some(step) = pager.clone().show_in(ui, true) {
+                                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new(PREVIEW_STEP), step));
+                                }
+                            });
+                        }
+                    }
                 });
-            if kind == MarkKind::HeaderFooter {
-                // The pane beside the rows, as production shows it, and the page at 1:1 in it: the
-                // dialog's own zoom row steps the view, so 100% is the page as it prints, with a
-                // header at the size it prints at. A document preview under the rows is capped by
-                // the framework at a share of the window and cannot be zoomed at all, which is why
-                // this dialog alone takes the pane beside its rows.
-                dialog = dialog
-                    .layout(craft::ui::patterns::form_dialogs::ParamLayout::Beside)
-                    // The window: a page beside the rows needs a document's shape, and the user
-                    // may stretch it, the pane taking what the rows leave.
-                    .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(PREVIEW_DIALOG).min_size(PREVIEW_LEAST)));
-            }
+            // The rows, and the page under them: production's shape for this dialog, which the user may stretch. The
+            // header and footer's rows are the longest, and so is its page.
+            let room = if kind == MarkKind::HeaderFooter { MARKS_DIALOG } else { MARKS_DIALOG_SHORT };
+            dialog = dialog.shaped(move |dialog| dialog.resizable(true).overlay(move |overlay| overlay.size(room).min_size(MARKS_LEAST)));
             if let Some(reason) = &notes.reason {
                 dialog = dialog.ok_reason(reason.clone().into());
             }
             dialog
         });
-        // The pager row is there from the first pass, so the dialog is sized with its row.
-        dialog.set_preview_pager(Some(PanePager { shown: current + 1, count, shown_label: None, back: false, next: false, unit: PagerUnit::Page }));
+        // The pager the page row draws opens on the current page, with no step until the first pass says which
+        // pages OK applies to.
+        if let Ok(mut sheet) = self.marks_sheet.lock() {
+            sheet.pager = Some(PanePager { shown: current + 1, count, shown_label: None, back: false, next: false, unit: PagerUnit::Page });
+        }
         self.dialogs.open(dialog);
         // The saved settings' names, and the one the draft last used: the row lists and picks them
         // before it is drawn the first time.
@@ -1801,6 +1851,9 @@ impl PdfCraftApp {
             };
             (dialog.fields().clone(), dialog.pick_color(), dialog.pick_path(), dialog.take_action(), dialog.take_preview_step())
         };
+        // A step of the page row's pager: the row draws its own pager, so the dialog's request channel never sees
+        // it; the row leaves the step in egui's memory for the pass that draws it.
+        let step = step.or_else(|| ctx.data_mut(|data| data.remove_temp::<PagerStep>(egui::Id::new(PREVIEW_STEP))));
         if let Some(request) = colour {
             let key = request.key.clone();
             self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
@@ -1990,7 +2043,16 @@ impl PdfCraftApp {
             Some(p) => file_layer(on_top, behind, || preview.glass_page(ctx, doc, d.replace, replace_backdrops, target)).map(|layer| (p, layer)),
             None => None,
         };
-        let overlay = size.map(|size| overlay(kind, d, size, over, file));
+        let marks = size.map(|size| overlay(kind, d, size, over, file));
+        // The page row draws the page, its marks and the pager from here: the dialog has no preview of the
+        // framework's own, since the page stands under the fields as production shows it.
+        if let Ok(mut sheet) = self.marks_sheet.lock() {
+            if let (Some(size), Some(marks)) = (size, marks.clone()) {
+                sheet.page = Some((size, picture.clone(), marks));
+            }
+            sheet.tint = tint;
+            sheet.pager = Some(pager);
+        }
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             for (key, value) in refill.iter().flat_map(DialogFields::iter) {
                 dialog.set_field(key, value.clone());
@@ -1998,10 +2060,6 @@ impl PdfCraftApp {
             if range_left {
                 dialog.set_field("hf.range_kept", FieldValue::Bool(false));
             }
-            dialog.set_preview(Some(picture));
-            dialog.set_preview_pager(Some(pager));
-            dialog.set_preview_overlay(overlay);
-            dialog.set_preview_tint(tint);
             if let Some(n) = &backdrops {
                 backdrop_rows(dialog, n);
             }

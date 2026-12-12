@@ -530,6 +530,7 @@ impl PdfCraftApp {
             marks_settings: None,
             marks_setting: None,
             marks_preview: None,
+            marks_sheet: Default::default(),
             attachment_description: None,
             export_draft: Default::default(),
             export_status: None,

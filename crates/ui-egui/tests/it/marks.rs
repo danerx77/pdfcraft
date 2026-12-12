@@ -660,12 +660,20 @@ fn preview_over(h: &Rig) -> Option<Picture> {
     preview_layers(h).into_iter().nth(1)
 }
 
-/// The largest uploaded textures painted beside the pager, in paint order.
+/// The largest uploaded textures painted above the pager, in paint order: the page the dialog draws under its
+/// fields, with the marks over it, stands over the pager and spans that page.
 fn preview_layers(h: &Rig) -> Vec<Picture> {
     let Some(caption) = h.query_by(is_pager) else { return Vec::new() };
-    let Some(row) = caption.parent() else { return Vec::new() };
-    let (Some(previous), Some(next)) = (row.query_by_label("Previous"), row.query_by_label("Next")) else { return Vec::new() };
-    let pager_rect = caption.rect().union(previous.rect()).union(next.rect());
+    let pager_rect = caption.rect();
+    // The sheet the dialog draws: the widest picture above its pager, which is the page.
+    let sheet = frame_shapes(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Mesh(m) => Some(m.calc_bounds()),
+            _ => None,
+        })
+        .filter(|r| r.width() > 100.0 && (-2.0..=48.0).contains(&(pager_rect.top() - r.bottom())))
+        .fold(0.0f32, |sheet, r| sheet.max(r.width()));
     let uploads = h.uploads.0.lock().unwrap();
     let pictures: Vec<Picture> = frame_shapes(h)
         .into_iter()
@@ -673,10 +681,13 @@ fn preview_layers(h: &Rig) -> Vec<Picture> {
         .filter_map(|(at, s)| {
             let egui::Shape::Mesh(m) = s else { return None };
             let rect = m.calc_bounds();
-            let over = rect.width() > 30.0
-                && rect.right() <= pager_rect.left() + 4.0
-                && rect.top() < pager_rect.bottom()
-                && rect.bottom() > pager_rect.top();
+            // The page the dialog draws under its fields stands just above the pager that captions it, centred
+            // as it is, and a page's width across: the marks and the file's picture are smaller and stand on it.
+            // One sheet, so a picture beside the page but close to the pager is out of it too.
+            let gap = pager_rect.top() - rect.bottom();
+            let over = rect.width() >= sheet * 0.9
+                && (-2.0..=48.0).contains(&gap)
+                && (rect.center().x - pager_rect.center().x).abs() < 4.0;
             if !over {
                 return None;
             }
@@ -800,7 +811,10 @@ fn header_footer_preview_is_larger_and_keeps_its_overlay_and_pager() {
     h.steps(3);
     type_into(&mut h, BOX_LABELS[1], "TOP");
     let Picture { at, rect: page, .. } = wait_for_preview(&mut h, "header page", |_| true);
+    // Under the fields, as production draws its sample: the page is whole and as wide as the dialog lets it,
+    // so a header reads at its size in a page that can be seen at once.
     assert!(page.height() >= 170.0, "the page is readable at the normal window size: {page:?}");
+    assert!(page.width() > 200.0, "the page is a page, not a corner of one: {page:?}");
     assert!((page.width() / page.height() - 0.75).abs() < 0.02, "the whole page keeps its aspect: {page:?}");
     let (text_at, top) = painted(&h, "TOP", page);
     assert!(at < text_at, "the header is drawn above the page picture");

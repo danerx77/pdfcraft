@@ -4,9 +4,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority};
+use craft::ui::patterns::form_dialogs::PreviewState;
 use egui::emath::Rot2;
-use egui::{Color32, Rect, pos2, vec2};
+use egui::{Color32, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::{DocId, MarkKind, UnmarkedPages};
 
 /// Pixels along the longer side of the picture as rendered for the preview, whose page is at
@@ -242,4 +244,73 @@ mod tests {
             assert_eq!(super::glass_scale(bad), None, "{bad}");
         }
     }
+
+    #[test]
+    fn the_page_row_takes_the_page_shape_within_the_room_the_dialog_has() {
+        // A4 upright in a wide row: the page's height at that width, under the ceiling.
+        assert_eq!(super::row_height(560.0, (595.0, 842.0), 420.0), 420.0);
+        // Narrow, the same page is a shorter row: its own height at that width.
+        assert!((super::row_height(200.0, (595.0, 842.0), 420.0) - 283.0).abs() < 1.0);
+        // Wider than the ceiling allows, the row stops at the ceiling.
+        assert_eq!(super::row_height(300.0, (595.0, 842.0), 420.0), 420.0);
+        // A landscape page, 842 by 595, is the row that shape needs at that width.
+        assert!((super::row_height(560.0, (842.0, 595.0), 420.0) - 395.7).abs() < 1.0);
+        // A very wide page keeps the floor, so it is a page and not a strip.
+        assert_eq!(super::row_height(560.0, (1600.0, 300.0), 420.0), 180.0);
+        assert_eq!(super::row_height(0.0, (595.0, 842.0), 420.0), 180.0);
+        // A size that is no size draws a page all the same.
+        assert!(super::row_height(560.0, (0.0, 0.0), 420.0) > 0.0);
+    }
+}
+
+/// The height the marks dialog gives its preview row: the page at its own shape in the width the row has,
+/// bounded so the fields above it and the buttons below stay on the dialog, and a floor so even a wide page
+/// is a page and not a strip.
+pub(super) fn sheet_height(ui: &egui::Ui, size: (f64, f64)) -> f32 {
+    let tallest = (ui.ctx().content_rect().height() * 0.4).clamp(200.0, 420.0);
+    row_height(ui.available_width(), size, tallest)
+}
+
+/// The height of a row `width` wide that holds `size`'s page: the page's own shape, between a floor that keeps a
+/// landscape page a page and a ceiling that keeps the rows above it and the buttons below it on the dialog.
+fn row_height(width: f32, size: (f64, f64), tallest: f32) -> f32 {
+    let (w, h) = (size.0.max(1.0) as f32, size.1.max(1.0) as f32);
+    (width.max(0.0) * h / w).clamp(180.0_f32.min(tallest), tallest)
+}
+
+/// The page of the marks dialog's preview, drawn whole in a row `height` high: a white sheet the shape of the page, the
+/// page's own picture over it where one is ready, then the marks and their guides.
+///
+/// The dialog draws this in a preview row of its own under the fields, as production does, rather than
+/// leaving the page to the framework's preview: that one shows a small box between the fields, where a page
+/// at 1:1 is a corner of the sheet, and only in a dialog that asks the framework for a preview at all.
+pub(super) fn page_sheet(ui: &mut egui::Ui, height: f32, sheet: &super::marks_ui::PageSheet) {
+    let (w, h) = (sheet.size.0.max(1.0) as f32, sheet.size.1.max(1.0) as f32);
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height.max(1.0)), egui::Sense::hover());
+    // The whole page in the row, its shape kept and its middle in the row's, as production draws its sample.
+    let scale = (rect.width() / w).min(rect.height() / h);
+    let page = Rect::from_center_size(rect.center(), vec2(w * scale, h * scale));
+    let painter = ui.painter().clone();
+    painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
+    // The marks stay on the page, as they do in the pane the framework draws.
+    let painter = painter.with_clip_rect(page.intersect(rect));
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let content = craft::ui::primitives::ContentPainterCx::new(painter, &env, craft::ui::style::Ink::OnPanel);
+    if let PreviewState::Ready(texture) = &sheet.state {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        match sheet.tint {
+            // The tint multiplies the mesh's colours, as the preview pane tints its own picture.
+            Some(tint) => {
+                let mut mesh = egui::Mesh::with_texture(texture.id);
+                mesh.add_rect_with_uv(page, uv, tint.0);
+                content.data_shapes([egui::Shape::mesh(mesh)]);
+            }
+            None => content.picture(texture.id, page, uv, 0.0),
+        }
+    }
+    // The marks are placed from the page's rect, in the page's own points: the dialog's overlay reads the rect and
+    // not the transform, which is the pane's view and has no view here.
+    let view = CanvasTransform::new(1.0, Vec2::ZERO);
+    (sheet.marks.as_ref())(&content, view, page);
 }
