@@ -103,6 +103,9 @@ impl DocView {
     /// undo, redo or replacement has since changed.
     pub(crate) fn cancel_page_drags(&self, ctx: &egui::Context) {
         PageThumbnails::cancel_press(ctx, organize_grid_id(self));
+        for file in self.organize_files.files() {
+            PageThumbnails::cancel_press(ctx, organize_grid_id(self).with(file.doc));
+        }
         PageThumbnails::cancel_press(ctx, pages_panel_grid_id(self));
     }
 }
@@ -141,26 +144,33 @@ pub(crate) fn organize_move_within(view: &mut DocView, pages: &[usize], at: usiz
     view.session.pending_edit = Some(Edit::MovePages { pages, to: at });
 }
 
-/// A committed drag: a move, or with the copy modifier a duplicate at the gap.
-fn commit_reorder(view: &mut DocView, mut pages: Vec<usize>, to: usize, copy: bool) {
+/// The edit a committed drag makes in the file its grid shows: `pages` to `to` (counted without
+/// them), or with `copy` duplicates at that gap. `None` when nothing would move. Also answers where
+/// the pages are afterwards.
+pub(crate) fn reorder_edit(mut pages: Vec<usize>, to: usize, copy: bool) -> Option<(Edit, std::ops::Range<usize>)> {
     pages.sort_unstable();
     pages.dedup();
-    let Some(first) = pages.first().copied() else { return };
+    let first = pages.first().copied()?;
     let count = pages.len();
     if copy {
         // The copies land at the gap as it is: nothing leaves its place.
         let gap = gap_of(&pages, to);
-        view.session.pending_edit = Some(Edit::DuplicatePages { pages, at: Some(gap) });
-        view.selected = Selection::new((gap..gap + count).collect(), Some(gap), Some(gap));
-        return;
+        return Some((Edit::DuplicatePages { pages, at: Some(gap) }, gap..gap + count));
     }
     let contiguous = pages.windows(2).all(|w| w[1] == w[0] + 1);
     // A contiguous run dropped where it is moves nothing.
     if contiguous && to == first {
-        return;
+        return None;
     }
-    view.session.pending_edit = Some(Edit::MovePages { pages, to });
-    view.selected = Selection::new((to..to + count).collect(), Some(to), Some(to));
+    Some((Edit::MovePages { pages, to }, to..to + count))
+}
+
+/// A committed drag in the view's own grid.
+fn commit_reorder(view: &mut DocView, pages: Vec<usize>, to: usize, copy: bool) {
+    let Some((edit, landed)) = reorder_edit(pages, to, copy) else { return };
+    let first = landed.start;
+    view.session.pending_edit = Some(edit);
+    view.selected = Selection::new(landed.collect(), Some(first), Some(first));
 }
 
 /// The page menu's rows: Extract, Split, Replace, a rule, Cut, Copy, Paste after.
@@ -252,6 +262,51 @@ impl DropTarget<ListDrag<usize>> for TabDrop {
     }
 }
 
+/// The window's own document tabs as places an Organize page drag lands: the pages join the end of
+/// the file whose tab they are let go on, as over that file's tab above the grid. Without a target
+/// there the pointer showed the forbidden cursor.
+pub(crate) fn take_page_drag_on_window_tabs(app: &mut crate::PdfCraftApp, ui: &egui::Ui, tabs: &[(pdfcraft_engine::DocId, Rect)]) {
+    let Some(drag) = held_page_drag(ui.ctx()) else { return };
+    let owners = egui::Id::unique("organize-window-tab-drop");
+    for (at, &(to, rect)) in tabs.iter().enumerate() {
+        if to == drag.from {
+            continue;
+        }
+        let zone = DropZone::new(ui.layer_id(), rect);
+        if drag::zone_target(ui, owners.with(at), zone, &TabDrop { at, rect }).is_none() {
+            continue;
+        }
+        if let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) {
+            view.pending_action = Some(ViewAction::OrganizeMove { from: drag.from, to, pages: drag.pages.clone(), at: usize::MAX, copy: drag.copy });
+        }
+        clear_drag(ui.ctx());
+        clear_pending_drop(ui.ctx());
+        return;
+    }
+}
+
+/// A page drag from another file released on the grid of `doc` (of `count` pages, drawn in `rect`
+/// under its `tab`): the drag and the gap it was let go at. The target registers on every pass such
+/// a drag is held, so the cursor takes the pages and the bar marks where they land. The cards are
+/// laid out only for a drag, so a grid nobody drags to costs nothing.
+fn drop_from_another_file(
+    ui: &egui::Ui,
+    doc: pdfcraft_engine::DocId,
+    grid: egui::Id,
+    rect: Rect,
+    tab: Option<Rect>,
+    count: usize,
+    zoom: f64,
+) -> Option<(OwnedPageDrag, usize)> {
+    let mine = held_page_drag(ui.ctx()).filter(|drag| drag.from != doc)?;
+    // The zone holds the grid and the file's tab over it, since a release on either takes the pages
+    // and the zone is where craft reads the pointer before asking the target.
+    let zone = DropZone::new(ui.layer_id(), tab.map_or(rect, |tab| rect.union(tab)));
+    let target = TakesPageDrag { from: grid, cards: page_cards(ui, rect, count, zoom), rect, tab };
+    let (at, _) = drag::zone_target(ui, grid.with("pages"), zone, &target)?;
+    Some((mine, at))
+}
+
 /// The grid for another tab's file: its pages, read here, and the place a page dragged out of the
 /// first tab's grid lands — [`TakesPageDrag`] is what takes it, where the bar says.
 ///
@@ -272,54 +327,47 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, tab: Opti
         1 => crate::i18n::fmt(tl!("Move page {p} into {name}"), &[("p", &(picked[0] + 1).to_string()), ("name", &name)]),
         k => crate::i18n::fmt(tl!("Move {n} pages into {name}"), &[("n", &k.to_string()), ("name", &name)]),
     };
-    let hint = craft::ui::contract::TooltipSpec::new(tl!("Take the pages picked in the first tab out of that file and add them at the end of this one"));
+    let hint =
+        craft::ui::contract::TooltipSpec::new(tl!("Take the pages picked in the first tab out of that file and add them at the end of this one"));
     if Button::new(label).variant(Variant::SECONDARY).enabled(!picked.is_empty()).tooltip(hint).show(cx.ui).clicked() {
-        view.pending_action = Some(crate::canvas::ViewAction::OrganizeMove {
-            from: view.id,
-            to: doc.id,
-            pages: picked,
-            at: usize::MAX,
-            copy: !source_editable,
-        });
+        view.pending_action =
+            Some(crate::canvas::ViewAction::OrganizeMove { from: view.id, to: doc.id, pages: picked, at: usize::MAX, copy: !source_editable });
         return;
     }
     Text::new(tl!("Or drag a page out of the first tab's grid and let it go here, where it should go.")).show(cx.ui);
-    let mut picked_here = Selection::new(Vec::new(), None, None);
+    let grid_id = organize_grid_id(view).with(doc.id);
+    // This file's picks are kept from pass to pass, so several pages can be dragged at once. They,
+    // and a drag in progress, hold page indexes: an edit of the file ends both.
+    let picks_id = grid_id.with("picks");
+    let generation = doc.edit_generation();
+    let kept = cx.ui.data(|d| d.get_temp::<(u64, Selection<usize>)>(picks_id));
+    let mut picked_here = match kept {
+        Some((then, picks)) if then == generation => picks,
+        stale => {
+            if stale.is_some() {
+                PageThumbnails::cancel_press(cx.ui.ctx(), grid_id);
+                clear_drag(cx.ui.ctx());
+            }
+            Selection::new(Vec::new(), None, None)
+        }
+    };
     let out = PageThumbnails::new(tl!("Pages"), &pages, &mut picked_here, 0, DataColor::new(egui::Color32::WHITE))
-        .id(organize_grid_id(view).with(doc.id))
+        .id(grid_id)
         .arrangement(ThumbnailArrangement::Organize)
-        // Read-only: nothing here edits that file, and only the pages asked for are taken over.
-        .editable(false)
+        // Its pages can be picked up: reordered here, or dragged onto another file.
+        .editable(doc.allows_assembly())
         .size(&mut *cx.zoom)
         .middle_button(MiddleButton::Pan)
         .show(cx.ui);
     view.middle_scrolling = out.auto_scrolling;
-    // This grid takes a page drag held from another file: the target says so, so the cursor stops
-    // refusing it and the bar marks where the pages land. It registers on every pass such a drag is
-    // held, and the drop it returns is the release. The cards are laid out only for a drag, so a
-    // grid nobody drags to costs nothing.
-    let grid_id = organize_grid_id(view).with(doc.id);
-    // The pages held for this file, from a drag whose source grid went off screen as this one came
-    // forward: they land when the button comes up, where the pointer is on this grid.
-    let mine = held_page_drag(cx.ui.ctx()).filter(|drag| drag.from != doc.id);
-    let dropped = match mine {
-        Some(_) => {
-            // The zone holds the grid and the file's tab over it, since a release on either takes
-            // the pages and the zone is where craft reads the pointer before asking the target.
-            let zone = DropZone::new(cx.ui.layer_id(), tab.map_or(out.response.rect, |tab| out.response.rect.union(tab)));
-            let cards = page_cards(cx.ui, out.response.rect, count, *cx.zoom);
-            let target = TakesPageDrag { from: grid_id, cards, rect: out.response.rect, tab };
-            drag::zone_target(cx.ui, grid_id.with("pages"), zone, &target)
-        }
-        None => None,
-    };
+    cx.ui.data_mut(|d| d.insert_temp(picks_id, (generation, picked_here.clone())));
+    // This grid takes a page drag held from another file.
+    let dropped = drop_from_another_file(cx.ui, doc.id, grid_id, out.response.rect, tab, count, *cx.zoom);
 
     // The release: Acrobat's drag from one file's page to the other's, with the pages landing at the
     // place the bar marked. The tab strip is drawn before this grid, so a release over a tab has
     // already taken the pages and cleared the drag here: this answers only for a release it left.
-    if let Some((at, _)) = dropped
-        && let Some(drag) = held_page_drag(cx.ui.ctx())
-    {
+    if let Some((drag, at)) = dropped {
         drop_pages_on_tab(view, drag, active, at);
         clear_drag(cx.ui.ctx());
         clear_pending_drop(cx.ui.ctx());
@@ -344,7 +392,23 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, tab: Opti
         }
     }
 
+    let copy = out.drop_target.as_ref().is_some_and(|mv| mv.copy);
+    publish_drag(cx.ui.ctx(), doc.id, grid_id, copy);
+
     for event in out.events {
+        match &event {
+            // A drag let go in this same grid reorders this file.
+            ThumbnailEvent::Reorder(edit) if matches!(edit.phase(), Some(GesturePhase::Commit) | None) => {
+                if let Some(mv) = edit.value() {
+                    view.pending_action =
+                        Some(ViewAction::OrganizeMove { from: doc.id, to: doc.id, pages: mv.keys.clone(), at: mv.to, copy: mv.copy });
+                }
+            }
+            ThumbnailEvent::FilesDropped { insert, files, .. } => {
+                view.pending_action = Some(ViewAction::OrganizeDropFiles { to: doc.id, at: *insert, files: files.clone() });
+            }
+            _ => {}
+        }
         // One page, or the run picked here, joins this view's document at the end; a double-click
         // is the whole gesture, so an accidental drag never moves pages between files.
         if let ThumbnailEvent::Activate(page) = event
@@ -356,13 +420,8 @@ fn other_tab_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, tab: Opti
             }
             pages.sort_unstable();
             pages.dedup();
-            view.pending_action = Some(crate::canvas::ViewAction::OrganizeMove {
-                from: doc.id,
-                to: view.id,
-                pages,
-                at: usize::MAX,
-                copy: !doc.allows_assembly(),
-            });
+            view.pending_action =
+                Some(crate::canvas::ViewAction::OrganizeMove { from: doc.id, to: view.id, pages, at: usize::MAX, copy: !doc.allows_assembly() });
         }
     }
 }
@@ -395,8 +454,7 @@ fn organize_tabs(
 ) -> Option<TabPick> {
     // The strip follows the session's documents, this view's first; it is synced here so a file
     // opened or closed as a tab joins or leaves it without the Organize code watching for it.
-    let open: Vec<(pdfcraft_engine::DocId, String, usize)> =
-        session.docs().iter().map(|d| (d.id, d.name.clone(), d.info.pages.len())).collect();
+    let open: Vec<(pdfcraft_engine::DocId, String, usize)> = session.docs().iter().map(|d| (d.id, d.name.clone(), d.info.pages.len())).collect();
     let (active, names, docs): (usize, Vec<String>, Vec<pdfcraft_engine::DocId>) = {
         let mut files = std::mem::take(&mut view.organize_files);
         files.sync(view.id, own_name, &open);
@@ -422,6 +480,7 @@ fn organize_tabs(
     // The tab a page drag was let go over, by a target; the strip reads it before its own clicks so a
     // release that lands pages is not also read as a click on the tab.
     let mut dropped = None;
+    let mut resting = false;
     Bar::new(tl!("Open files"), BarKind::Tool).show(ui, |ui, _| {
         // The bar redraws from this closure, so each tab's name is given to `Button` as its own
         // owned label rather than taken out of the list.
@@ -441,8 +500,15 @@ fn organize_tabs(
             // is how a file the strip cannot show at once is still reachable.
             let over = ui.ctx().input(|i| i.pointer.latest_pos()).is_some_and(|p| shown.response.rect.contains(p));
             let carried = held.as_ref().is_some_and(|held| docs.get(at).is_some_and(|doc| *doc != held.from));
-            if over && carried && ui.ctx().input(|i| i.pointer.any_down()) && spring_loaded(ui.ctx(), at) {
-                picked = Some(TabPick::Held(at));
+            // The file already in front has nothing to bring forward: asking again would skip its
+            // grid for a pass, under the drag it should be taking.
+            if over && carried && at != active && ui.ctx().input(|i| i.pointer.any_down()) {
+                resting = true;
+                // A pointer at rest sends no events: ask for the pass that brings the file forward.
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SPRING_LOAD));
+                if spring_loaded(ui.ctx(), at) {
+                    picked = Some(TabPick::Held(at));
+                }
             }
             // The tab that is holding the drag says where the pages will land, so a file that came
             // forward while the pages were held still shows it took them.
@@ -454,21 +520,21 @@ fn organize_tabs(
                     egui::StrokeKind::Inside,
                 );
             }
+            let closing = IconButton::new(IconId::new("close"))
+                .label(if at == 0 { tl!("Close Organize pages") } else { tl!("Close this file's tab") })
+                .show(ui);
+            let tab_and_close = shown.response.rect.union(closing.response.rect);
             // The tab takes a page drag held from another file: the mark is the tab itself, and the
             // release hands the pages to that file's end — Acrobat's drag of one file's pages onto the
             // other's tab.
             if held.as_ref().is_some_and(|held| docs.get(at).is_some_and(|doc| *doc != held.from)) {
-                let zone = DropZone::new(ui.layer_id(), shown.response.rect);
-                let target = TabDrop { at, rect: shown.response.rect };
+                let zone = DropZone::new(ui.layer_id(), tab_and_close);
+                let target = TabDrop { at, rect: tab_and_close };
                 if let Some(at) = drag::zone_target(ui, owners.with(at), zone, &target) {
                     dropped = Some(at);
                 }
             }
-            let close = IconButton::new(IconId::new("close"))
-                .label(if at == 0 { tl!("Close Organize pages") } else { tl!("Close this file's tab") })
-                .show(ui)
-                .clicked();
-            if close {
+            if closing.clicked() {
                 picked = Some(TabPick::Close(at));
             }
         }
@@ -476,6 +542,9 @@ fn organize_tabs(
             picked = Some(TabPick::Add);
         }
     });
+    if !resting {
+        ui.ctx().memory_mut(|m| m.data.remove::<(usize, f64)>(egui::Id::unique(HOVER_KEY)));
+    }
     if let Some(at) = dropped {
         return Some(TabPick::DropOn(at));
     }
@@ -500,8 +569,7 @@ pub(crate) fn hold_drag(ctx: &egui::Context, drag: OwnedPageDrag) {
 /// those rows are pages of: the grid publishes it while the drag runs.
 pub(crate) fn dragged_pages(ctx: &egui::Context, list: egui::Id) -> Option<OwnedPageDrag> {
     let rows = drag::active::<ListDrag<usize>>(ctx).filter(|rows| rows.list == list)?;
-    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY)))
-        .filter(|held| held.pages == rows.keys)
+    ctx.memory(|m| m.data.get_temp::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY))).filter(|held| held.pages == rows.keys)
 }
 
 /// The drag a grid holds in this pass, whatever grid started it: the note the dragging grid publishes,
@@ -610,7 +678,8 @@ fn page_cards(ui: &egui::Ui, grid: Rect, count: usize, zoom: f64) -> Vec<Rect> {
     // pages of a viewed file are the whole file, with no sections, so no group names any of them.
     let aspects = vec![0.85; count];
     let groups: [craft::ui::tile_grid::TileGroup<usize>; 0] = [];
-    let arrangement = craft::ui::tile_grid::arrange(&aspects, &groups, grid.width(), craft::ui::tile_grid::Tiling::cards(side, 0.85), spacing, around);
+    let arrangement =
+        craft::ui::tile_grid::arrange(&aspects, &groups, grid.width(), craft::ui::tile_grid::Tiling::cards(side, 0.85), spacing, around);
     arrangement
         .tiles
         .iter()
@@ -853,6 +922,14 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     }
     view.middle_scrolling = out.auto_scrolling;
 
+    // A drag from another file's grid, still running since that file was brought to the back.
+    if let Some((drag, at)) = drop_from_another_file(cx.ui, view.id, id, out.response.rect, shown_tab, n, *cx.zoom) {
+        drop_pages_on_tab(view, drag, 0, at);
+        clear_drag(cx.ui.ctx());
+        clear_pending_drop(cx.ui.ctx());
+        return;
+    }
+
     // Pages dragged out of another file's grid land here too: held over this file's tab, that file
     // comes forward and the pages wait for the button to come up, which ends craft's own drag. They
     // join this file at its end over the tab, or between the cards where they are let go.
@@ -922,20 +999,24 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         }
     }
 
-    // Publish what the running drag carries, so the tab strip can take a release over another
-    // file's tab as a move into that file. The rows are craft's drag session, live from the grab to
-    // the release; the copy flag is the move the release would make here, and while the pointer is
-    // over this grid that is the flag. Held, it is what the tab strip reads next pass. Let go, the
-    // session ends and the note goes with it.
-    let held = cx.ui.ctx().input(|i| i.pointer.any_down());
-    if let Some(rows) = drag::active::<ListDrag<usize>>(cx.ui.ctx()).filter(|rows| held && rows.list == id) {
-        let copy = out.drop_target.as_ref().is_some_and(|mv| mv.copy);
-        hold_drag(cx.ui.ctx(), OwnedPageDrag { from: view.id, pages: rows.keys.clone(), copy });
-    } else {
-        clear_drag(cx.ui.ctx());
-    }
+    let copy = out.drop_target.as_ref().is_some_and(|mv| mv.copy);
+    publish_drag(cx.ui.ctx(), view.id, id, copy);
 }
 
+/// Publish what a grid's running drag carries, so the tabs can take a release over another file as
+/// a move into it. The rows are craft's drag session, live from the grab to the release; `copy` is
+/// the move the release would make over the grid itself. Held, it is what the tabs read next pass;
+/// let go, the session ends and the note goes with it.
+fn publish_drag(ctx: &egui::Context, from: pdfcraft_engine::DocId, grid: egui::Id, copy: bool) {
+    let held = ctx.input(|i| i.pointer.any_down());
+    match drag::active::<ListDrag<usize>>(ctx).filter(|_| held) {
+        Some(rows) if rows.list == grid => hold_drag(ctx, OwnedPageDrag { from, pages: rows.keys.clone(), copy }),
+        // Another grid's drag, still running with its file brought to the back: its note stays.
+        Some(_) => {}
+        // Only the drag's note: pages held for a tab have no live drag, and the tabs still spring.
+        None => ctx.memory_mut(|m| m.data.remove::<OwnedPageDrag>(egui::Id::unique(DRAG_KEY))),
+    }
+}
 
 /// Retire a reveal only after the pass that drew it is known to have survived.
 pub(crate) fn finish_reveal(view: &mut DocView, ctx: &egui::Context) {
