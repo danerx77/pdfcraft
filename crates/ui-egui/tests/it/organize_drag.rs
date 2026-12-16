@@ -301,3 +301,142 @@ fn organize_does_not_latch_a_middle_button_auto_scroll() {
     h.event(egui::Event::PointerButton { pos: at + egui::vec2(40.0, 60.0), button: PointerButton::Middle, pressed: false, modifiers });
     h.run_steps(2);
 }
+
+/// Press at `from`, drag to `to`, rest there for `rest` frames (egui_kittest steps 1/4 s), and let go.
+fn drag_and_release(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2, rest: usize) -> Vec<egui::CursorIcon> {
+    let modifiers = copy_modifier(h, false);
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    for step in 1..=5 {
+        h.hover_at(from + (to - from) * (step as f32 / 5.0));
+        h.run_steps(1);
+    }
+    let mut cursors = Vec::new();
+    for _ in 0..rest {
+        h.run_steps(1);
+        cursors.push(h.output().platform_output.cursor_icon);
+    }
+    release(h, to, modifiers);
+    cursors
+}
+
+fn texts_of(app: &PdfCraftApp, name: &str) -> Vec<String> {
+    let id = app.session.docs().iter().find(|d| d.name == name).unwrap().id;
+    let bytes = app.session.save_bytes(id).unwrap();
+    let mut reopened = crate::control::new_app();
+    reopened.open_bytes(&egui::Context::default(), name, None, bytes.as_ref().clone()).unwrap();
+    page_texts(&reopened)
+}
+
+/// The pages of the other file join this one when dragged out of its grid onto this file's tab.
+#[test]
+fn a_page_dragged_from_another_file_onto_the_first_tab_moves_here() {
+    let (mut h, tab) = organize_two_files();
+    click(&mut h, tab.center());
+    h.run_steps(4);
+    let mut own: Vec<egui::Rect> = h.get_all_by_label("pages.pdf").map(|node| node.rect()).collect();
+    own.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let own = own.pop().expect("this file's tab");
+    let from = h.get_by_label("Page 1").rect().center();
+    let cursors = drag_and_release(&mut h, from, own.center(), 1);
+    assert!(!cursors.contains(&egui::CursorIcon::NotAllowed), "{cursors:?}");
+    assert_eq!(texts_of(h.state(), "pages.pdf"), ["Page 1", "Page 2", "Page 3", "Page 4", "Other 1"]);
+    assert_eq!(texts_of(h.state(), "other.pdf"), ["Other 2", "Other 3", "Other 4"]);
+}
+
+/// Resting on the other file's tab brings it forward; the pages land in its grid.
+#[test]
+fn a_page_held_over_a_tab_lands_in_that_files_grid() {
+    let (mut h, tab) = organize_two_files();
+    let from = h.get_by_label("Page 1").rect().center();
+    let modifiers = Modifiers::NONE;
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
+    h.run_steps(1);
+    for step in 1..=5 {
+        h.hover_at(from + (tab.center() - from) * (step as f32 / 5.0));
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    let target = h.get_by_label("Page 2").rect().left_center() + egui::vec2(10.0, 0.0);
+    h.hover_at(target);
+    h.run_steps(3);
+    assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed, "the other grid takes the pages");
+    release(&mut h, target, modifiers);
+    assert_eq!(texts_of(h.state(), "other.pdf"), ["Other 1", "Page 1", "Other 2", "Other 3", "Other 4"]);
+    assert_eq!(texts_of(h.state(), "pages.pdf"), ["Page 2", "Page 3", "Page 4"]);
+}
+
+/// Another file's grid reorders its own pages too.
+#[test]
+fn another_files_grid_reorders_its_own_pages() {
+    let (mut h, tab) = organize_two_files();
+    click(&mut h, tab.center());
+    h.run_steps(4);
+    let from = h.get_by_label("Page 1").rect().center();
+    let to = h.get_by_label("Page 3").rect().right_center() - egui::vec2(10.0, 0.0);
+    drag_and_release(&mut h, from, to, 1);
+    assert_eq!(texts_of(h.state(), "other.pdf"), ["Other 2", "Other 3", "Other 1", "Other 4"]);
+    assert_eq!(texts_of(h.state(), "pages.pdf"), ["Page 1", "Page 2", "Page 3", "Page 4"]);
+}
+
+fn click(h: &mut Harness<'static, PdfCraftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+}
+
+/// The window's document tabs and a file tab's × take the pages too, with no forbidden cursor.
+#[test]
+fn a_page_dropped_on_a_window_tab_or_a_tabs_close_button_joins_that_file() {
+    for close_button in [false, true] {
+        let (mut h, _) = organize_two_files();
+        let to = if close_button {
+            h.get_by_label("Close this file's tab").rect().center()
+        } else {
+            let mut tabs: Vec<egui::Rect> = h.get_all_by_label("other.pdf").map(|node| node.rect()).collect();
+            tabs.sort_by(|a, b| a.top().total_cmp(&b.top()));
+            tabs[0].center()
+        };
+        let from = h.get_by_label("Page 1").rect().center();
+        let cursors = drag_and_release(&mut h, from, to, 1);
+        assert!(!cursors.contains(&egui::CursorIcon::NotAllowed), "{cursors:?}");
+        assert_eq!(texts_of(h.state(), "pages.pdf"), ["Page 2", "Page 3", "Page 4"]);
+        assert_eq!(texts_of(h.state(), "other.pdf"), ["Other 1", "Other 2", "Other 3", "Other 4", "Page 1"]);
+    }
+}
+
+/// The same the other way: from the other file, resting on this file's tab, into its grid.
+#[test]
+fn a_page_from_another_file_held_over_the_first_tab_lands_in_this_grid() {
+    let (mut h, tab) = organize_two_files();
+    click(&mut h, tab.center());
+    h.run_steps(4);
+    let mut own: Vec<egui::Rect> = h.get_all_by_label("pages.pdf").map(|node| node.rect()).collect();
+    own.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let own = own.pop().expect("this file's tab").center();
+    let from = h.get_by_label("Page 1").rect().center();
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    for step in 1..=5 {
+        h.hover_at(from + (own - from) * (step as f32 / 5.0));
+        h.run_steps(1);
+    }
+    h.run_steps(8);
+    let target = h.get_by_label("Page 2").rect().left_center() + egui::vec2(10.0, 0.0);
+    h.hover_at(target);
+    h.run_steps(3);
+    assert_ne!(h.output().platform_output.cursor_icon, egui::CursorIcon::NotAllowed, "this grid takes the pages");
+    release(&mut h, target, Modifiers::NONE);
+    assert_eq!(texts_of(h.state(), "pages.pdf"), ["Page 1", "Other 1", "Page 2", "Page 3", "Page 4"]);
+    assert_eq!(texts_of(h.state(), "other.pdf"), ["Other 2", "Other 3", "Other 4"]);
+}
