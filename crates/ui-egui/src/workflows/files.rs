@@ -464,8 +464,14 @@ impl PdfCraftApp {
     /// the same page twice.
     pub fn organize_move(&mut self, ctx: &egui::Context, from: DocId, to: DocId, pages: Vec<usize>, at: usize, copy: bool) {
         if from == to {
-            if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
-                crate::canvas::organize_move_within(view, &pages, at, copy);
+            match self.active.and_then(|i| self.views.get_mut(i)) {
+                Some(view) if view.id == from => crate::canvas::organize_move_within(view, &pages, at, copy),
+                // A drag inside another file's grid: the edit goes to that file.
+                _ => {
+                    if let Some((edit, _)) = crate::canvas::reorder_edit(pages, at, copy) {
+                        self.org_edit(ctx, from, edit);
+                    }
+                }
             }
             return;
         }
@@ -498,7 +504,8 @@ impl PdfCraftApp {
             self.org_edit(ctx, from, Edit::DeletePages { pages: pages.clone() });
         }
         let landed = (at..at + pages.len()).collect::<Vec<_>>();
-        if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+        // The indices are the receiving file's: another file's view keeps its own selection.
+        if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)).filter(|view| view.id == to) {
             view.select_pages(&landed);
         }
     }

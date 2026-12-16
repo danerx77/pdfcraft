@@ -63,7 +63,7 @@ pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_toke
 pub use find::Find;
 use find::find_bar;
 use organize::organize_grid;
-pub(crate) use organize::organize_move_within;
+pub(crate) use organize::{organize_move_within, reorder_edit, take_page_drag_on_window_tabs};
 pub use organize_files::{OrganizeFile, OrganizeFiles};
 use page_menu::{FieldMenu, PageMenuAction};
 use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts};
@@ -533,6 +533,12 @@ pub enum ViewAction {
         pages: Vec<usize>,
         at: usize,
         copy: bool,
+    },
+    /// Organize: files dropped from the system onto another file's grid, at its gap `at`.
+    OrganizeDropFiles {
+        to: DocId,
+        at: usize,
+        files: Vec<craft::ui::runtime::drag::OsFile>,
     },
     /// Enhance ▸ Camera image: straighten what the corners enclose.
     EnhanceCamera,

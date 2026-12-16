@@ -291,10 +291,16 @@ pub(super) fn page_sheet(ui: &mut egui::Ui, height: f32, sheet: &super::marks_ui
     // The whole page in the row, its shape kept and its middle in the row's, as production draws its sample.
     let scale = (rect.width() / w).min(rect.height() / h);
     let page = Rect::from_center_size(rect.center(), vec2(w * scale, h * scale));
-    let painter = ui.painter().clone();
+    draw_page(ui, page, rect, sheet);
+}
+
+/// The white sheet, the page's picture and the marks of a page laid out as `page`, of which only
+/// what falls within `visible` is drawn.
+fn draw_page(ui: &mut egui::Ui, page: Rect, visible: Rect, sheet: &super::marks_ui::PageSheet) {
+    let painter = ui.painter().with_clip_rect(visible);
     painter.rect_filled(page, egui::CornerRadius::ZERO, Color32::WHITE);
     // The marks stay on the page, as they do in the pane the framework draws.
-    let painter = painter.with_clip_rect(page.intersect(rect));
+    let painter = painter.with_clip_rect(page.intersect(visible));
     let env = craft::ui::runtime::env::Env::of(ui);
     let content = craft::ui::primitives::ContentPainterCx::new(painter, &env, craft::ui::style::Ink::OnPanel);
     if let PreviewState::Ready(texture) = &sheet.state {
@@ -313,4 +319,66 @@ pub(super) fn page_sheet(ui: &mut egui::Ui, height: f32, sheet: &super::marks_ui
     // not the transform, which is the pane's view and has no view here.
     let view = CanvasTransform::new(1.0, Vec2::ZERO);
     (sheet.marks.as_ref())(&content, view, page);
+}
+
+/// Points of the page a header or footer strip shows beyond its margin.
+const STRIP_CONTENT: f64 = 60.0;
+/// The tallest a strip is drawn, so a narrow page doesn't push the buttons off the dialog.
+const TALLEST_STRIP: f32 = 170.0;
+/// The space between the top strip and the bottom one.
+const STRIP_GAP: f32 = 10.0;
+/// One tooth of a strip's torn edge: its width and depth.
+const TOOTH: Vec2 = vec2(7.0, 4.0);
+
+/// How many points of the page each of the header and footer's strips shows: the larger margin and
+/// some of the page beside it, or all the lines typed if they need more; half the page at most.
+pub(super) fn strip_points(hf: &pdfcraft_engine::HeaderFooter, page_height: f64) -> f64 {
+    let (top, bottom) = hf.bands();
+    let margin = hf.margins[0].max(hf.margins[1]);
+    (margin + STRIP_CONTENT).max(top.max(bottom) + 12.0).min((page_height / 2.0).max(1.0))
+}
+
+/// The header and footer's preview, as Acrobat draws it: the top and the bottom of the page, each
+/// `points` high and as wide as the dialog, torn off where the rest of the page is left out.
+pub(super) fn strips_sheet(ui: &mut egui::Ui, sheet: &super::marks_ui::PageSheet, points: f64) {
+    let (w, h) = (sheet.size.0.max(1.0) as f32, sheet.size.1.max(1.0) as f32);
+    let points = (points as f32).clamp(1.0, h);
+    let width = ui.available_width().max(1.0);
+    let scale = (width / w).min(TALLEST_STRIP / points);
+    let strip = vec2(w * scale, points * scale);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 2.0 * (strip.y + TOOTH.y) + STRIP_GAP), egui::Sense::hover());
+    let left = rect.center().x - strip.x / 2.0;
+    let top = Rect::from_min_size(pos2(left, rect.top()), strip);
+    let bottom = Rect::from_min_size(pos2(left, rect.bottom() - strip.y), strip);
+    let whole = vec2(strip.x, h * scale);
+    // The same whole page both times, hung from the top strip's top and stood on the bottom one's bottom.
+    draw_page(ui, Rect::from_min_size(top.min, whole), top, sheet);
+    draw_page(ui, Rect::from_min_size(bottom.max - whole, whole), bottom, sheet);
+    torn_outline(ui.painter(), top, true);
+    torn_outline(ui.painter(), bottom, false);
+}
+
+/// The outline of a strip: straight on three sides, zigzag on the torn one (under the top strip,
+/// over the bottom one).
+fn torn_outline(painter: &egui::Painter, part: Rect, upper: bool) {
+    let (torn, far, out) = if upper { (part.bottom(), part.top(), 1.0) } else { (part.top(), part.bottom(), -1.0) };
+    let teeth = (part.width() / TOOTH.x).round().max(1.0) as u32;
+    let step = part.width() / teeth as f32;
+    let mut paper = egui::Mesh::default();
+    let mut edge = vec![pos2(part.left(), torn)];
+    for i in 0..teeth {
+        let x = part.left() + i as f32 * step;
+        let tip = pos2(x + step / 2.0, torn + out * TOOTH.y);
+        let first = paper.vertices.len() as u32;
+        for corner in [pos2(x, torn), tip, pos2(x + step, torn)] {
+            paper.colored_vertex(corner, Color32::WHITE);
+        }
+        paper.add_triangle(first, first + 1, first + 2);
+        edge.extend([tip, pos2(x + step, torn)]);
+    }
+    painter.add(paper);
+    let ink = egui::Stroke::new(1.0, Color32::BLACK);
+    painter.add(egui::Shape::line(edge, ink));
+    let sides = vec![pos2(part.left(), torn), pos2(part.left(), far), pos2(part.right(), far), pos2(part.right(), torn)];
+    painter.add(egui::Shape::line(sides, ink));
 }

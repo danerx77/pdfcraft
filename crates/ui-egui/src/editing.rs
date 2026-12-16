@@ -614,6 +614,14 @@ impl PdfCraftApp {
             Some(crate::canvas::ViewAction::OrganizeMove { from, to, pages, at, copy }) => {
                 self.organize_move(ctx, from, to, pages, at, copy);
             }
+            Some(crate::canvas::ViewAction::OrganizeDropFiles { to, at, files }) => {
+                let was = self.active;
+                if let Some(index) = self.views.iter().position(|v| v.id == to) {
+                    self.active = Some(index);
+                    self.insert_dropped(ctx, files, at);
+                    self.active = was;
+                }
+            }
             None => {}
         }
         // That tab comes forward when its value was refused (its editor is open again with the

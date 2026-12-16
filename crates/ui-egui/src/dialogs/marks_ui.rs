@@ -53,6 +53,8 @@ pub(crate) struct PageSheet {
     pub(crate) marks: SharedOverlay,
     /// A background colour's tint, which multiplies the page's own colours.
     pub(crate) tint: Option<DataColor>,
+    /// Header and footer: only the top and the bottom of the page are drawn, this many points of each.
+    pub(crate) strips: Option<f64>,
 }
 
 /// What the marks dialog draws under its fields: the page as the app's last pass rendered it, the marks over it,
@@ -64,8 +66,10 @@ pub(crate) struct MarksSheet {
     pub(crate) page: Option<((f64, f64), PreviewState, SharedOverlay)>,
     /// A background colour's tint, which multiplies the page's own colours.
     pub(crate) tint: Option<DataColor>,
-    /// The pager under the page.
+    /// The page's pager.
     pub(crate) pager: Option<PanePager>,
+    /// See [`PageSheet::strips`].
+    pub(crate) strips: Option<f64>,
 }
 
 /// The room the header and footer dialog opens in: a form the width of a form, tall enough for the page that
@@ -1396,10 +1400,13 @@ impl MarksPreview {
         }
         // At the page row's size in pixels: wide enough that the page under the rows is sharp.
         let ppp = ctx.pixels_per_point();
+        // The header and footer's strips are as wide as the dialog, whatever the page's shape.
+        let strips = self.kind == MarkKind::HeaderFooter;
         let want = |over: bool, p: usize| {
             let size = doc.info.pages.get(p)?;
             let page = (f32::try_from(size.width).unwrap_or(f32::MAX), f32::try_from(size.height).unwrap_or(f32::MAX));
-            let scale = render_scale(page, ppp);
+            let fitted = render_scale(page, ppp);
+            let scale = if strips { (MARKS_DIALOG.x * ppp / page.0.max(1.0)).clamp(fitted, fitted * 3.0) } else { fitted };
             Some(((doc.id, doc.edit_generation(), removed, over, p, (scale * 1000.0) as u32), scale))
         };
         let (shown, _) = want(false, page)?;
@@ -1521,7 +1528,9 @@ fn thumbnail_picture(ctx: &egui::Context, source: &impl ThumbSource<usize>, page
 fn page_at_scale(ctx: &egui::Context, source: &impl PageSource, page: usize, near: &[usize]) -> PreviewState {
     let ppp = ctx.pixels_per_point();
     let size = source.page_size(page);
-    let longest = (size.width.max(size.height).max(1.0) as f32).max(PREVIEW_SHEET);
+    // The strips show the page as wide as the dialog: ask for that width, not only 1:1.
+    let zoom = (MARKS_DIALOG.x / (size.width.max(1.0) as f32)).clamp(1.0, 3.0);
+    let longest = (size.width.max(size.height).max(1.0) as f32 * zoom).max(PREVIEW_SHEET);
     let request = ThumbRequest::for_cell(longest, ppp);
     let store = Thumbnails::<usize>::in_context(ctx, "marks-sample", ThumbnailOptions::new().max_side(request.side));
     // The page on either side too, so a page step does not wait for a render.
@@ -1572,9 +1581,9 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
         let s = (f64::from(r.width()) / page_w) as f32;
         match kind {
             MarkKind::HeaderFooter => {
-                // The page sample shows where the header and footer stand: a dashed line at each
-                // margin, as production's dialog draws the guides over its page.
-                let guide = egui::Stroke::new(1.0, Color32::from_gray(168));
+                // The page sample shows where the header and footer stand: a blue dashed line at each
+                // of the four margins, as Acrobat draws the guides over its page.
+                let guide = egui::Stroke::new(1.0, Color32::from_rgb(64, 128, 208));
                 let dash = |p: &egui::Painter, a: Pos2, b: Pos2| {
                     let along = b - a;
                     let len = along.length();
@@ -1593,6 +1602,10 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                 let bottom = r.bottom() - hf.margins[1] as f32 * s;
                 dash(p, pos2(r.left(), top), pos2(r.right(), top));
                 dash(p, pos2(r.left(), bottom), pos2(r.right(), bottom));
+                let left = r.left() + hf.margins[2] as f32 * s;
+                let right = r.right() - hf.margins[3] as f32 * s;
+                dash(p, pos2(left, r.top()), pos2(left, r.bottom()));
+                dash(p, pos2(right, r.top()), pos2(right, r.bottom()));
                 if hf.shrink {
                     // The band the page content shrinks into, centred across.
                     let (top, bottom) = hf.bands();
@@ -1606,14 +1619,17 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                         continue;
                     }
                     let shown = text.replace("<<", "").replace(">>", "");
-                    let y = if k < 3 { r.top() + hf.margins[0] as f32 * s } else { r.bottom() - hf.margins[1] as f32 * s };
-                    let (x, align) = match k % 3 {
-                        0 => (r.left() + hf.margins[2] as f32 * s, egui::Align2::LEFT_CENTER),
-                        1 => (r.center().x, egui::Align2::CENTER_CENTER),
-                        _ => (r.right() - hf.margins[3] as f32 * s, egui::Align2::RIGHT_CENTER),
-                    };
-                    // Courier previews in the monospaced UI face, the others proportional.
                     let size = (hf.font_size as f32 * s).max(5.0);
+                    // As OK places it: the header hangs below the top margin, and the footer's last
+                    // line stands on the bottom margin (its descenders reach a little below).
+                    let (y, down) = if k < 3 { (top, egui::Align::Min) } else { (bottom + size * 0.2, egui::Align::Max) };
+                    let (x, across) = match k % 3 {
+                        0 => (left, egui::Align::Min),
+                        1 => (r.center().x, egui::Align::Center),
+                        _ => (right, egui::Align::Max),
+                    };
+                    let align = egui::Align2([across, down]);
+                    // Courier previews in the monospaced UI face, the others proportional.
                     let font = if hf.font == FontFamily::Courier { egui::FontId::monospace(size) } else { egui::FontId::proportional(size) };
                     p.text(pos2(x, y), align, shown, font, rgb32(hf.color));
                 }
@@ -1715,7 +1731,8 @@ impl PdfCraftApp {
             let shown = sheet.lock().map(|s| s.clone()).unwrap_or_default();
             let tint = shown.tint;
             let pager = shown.pager.clone();
-            let sheet_page = shown.page.map(|(size, state, marks)| PageSheet { size, state, marks, tint });
+            let strips = shown.strips;
+            let sheet_page = shown.page.map(|(size, state, marks)| PageSheet { size, state, marks, tint, strips });
             let has_file = fields.text("file.path").is_some_and(|p| !p.is_empty());
             let notes = notes_of(kind, &draft, has_file, &geometry, &selection);
             let applies = notes.applies;
@@ -1749,20 +1766,31 @@ impl PdfCraftApp {
                     if let Some(page) = &sheet_page {
                         Divider::horizontal().show(ui);
                         Text::new(tl!("Preview")).show(ui);
-                        let height = crate::dialogs::marks_picture::sheet_height(ui, page.size);
-                        crate::dialogs::marks_picture::page_sheet(ui, height, page);
-                        if let Some(pager) = &pager {
-                            // The pager's "Preview: page 1 of 3", centred under the page as production centres it:
-                            // the row draws the page, a preview of what OK does, not a list of pages to choose. Its
-                            // step goes to the pass that owns the dialog through egui's memory, that channel no
-                            // longer being the dialog's.
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                                if let Some(step) = pager.clone().show_in(ui, true) {
-                                    // Held as an `Option`: egui's `remove_temp` asks the slot's type for its default,
-                                    // and a step has none. The `Option` has one, and still says which way it steps.
-                                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PREVIEW_STEP), Some(step)));
-                                }
-                            });
+                        // The pager's "Preview: page 1 of 3". Its step goes to the pass that owns the dialog
+                        // through egui's memory, that channel no longer being the dialog's.
+                        let pager_row = |ui: &mut egui::Ui| {
+                            if let Some(pager) = &pager {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    if let Some(step) = pager.clone().show_in(ui, true) {
+                                        // Held as an `Option`: egui's `remove_temp` asks the slot's type for its default,
+                                        // and a step has none. The `Option` has one, and still says which way it steps.
+                                        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique(PREVIEW_STEP), Some(step)));
+                                    }
+                                });
+                            }
+                        };
+                        match page.strips {
+                            // Header and footer: the pager over the top and bottom strips, as Acrobat has it.
+                            Some(points) => {
+                                pager_row(ui);
+                                crate::dialogs::marks_picture::strips_sheet(ui, page, points);
+                            }
+                            // Watermark and background: the whole page, the pager under it.
+                            None => {
+                                let height = crate::dialogs::marks_picture::sheet_height(ui, page.size);
+                                crate::dialogs::marks_picture::page_sheet(ui, height, page);
+                                pager_row(ui);
+                            }
                         }
                     }
                 });
@@ -2046,6 +2074,7 @@ impl PdfCraftApp {
             None => None,
         };
         let marks = size.map(|size| overlay(kind, d, size, over, file));
+        let strips = size.filter(|_| kind == MarkKind::HeaderFooter).map(|(_, h)| super::marks_picture::strip_points(&d.hf, h));
         // The page row draws the page, its marks and the pager from here: the dialog has no preview of the
         // framework's own, since the page stands under the fields as production shows it.
         if let Ok(mut sheet) = self.marks_sheet.lock() {
@@ -2053,6 +2082,7 @@ impl PdfCraftApp {
                 sheet.page = Some((size, picture.clone(), marks));
             }
             sheet.tint = tint;
+            sheet.strips = strips;
             sheet.pager = Some(pager);
         }
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {

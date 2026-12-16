@@ -101,6 +101,15 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
+    let page_targets: Vec<_> = output
+        .tab_rects
+        .iter()
+        .filter_map(|(tab, rect)| match tab {
+            StripTab::View(key) => app.tab_with_key(*key).and_then(|i| app.views.get(i)).map(|v| (v.id, *rect)),
+            _ => None,
+        })
+        .collect();
+    crate::canvas::take_page_drag_on_window_tabs(app, ui, &page_targets);
     handle_strip_output(app, ui, place, &entries, output);
     show_group_editor(app, ui, place, &seen_groups, &group_rects);
     show_tab_context_menu(app, ui, place, &response);
